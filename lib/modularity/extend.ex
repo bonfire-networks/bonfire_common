@@ -1550,12 +1550,12 @@ defmodule Bonfire.Common.Extend do
   end
 
   def prettify_ast({:{}, _, [:__aliases__, meta, parts]}) do
-    module_name = Enum.join(parts, ".")
+    module_name = Enum.map_join(parts, ".", &alias_part/1)
     %{module: module_name, meta: meta}
   end
 
   def prettify_ast({:__aliases__, meta, parts}) do
-    module_name = Enum.join(parts, ".")
+    module_name = Enum.map_join(parts, ".", &alias_part/1)
     %{module: module_name, meta: meta}
   end
 
@@ -1568,6 +1568,10 @@ defmodule Bonfire.Common.Extend do
   end
 
   def prettify_ast(value), do: value
+
+  # a part of an alias is an atom, or code that is not evaluated here (`__MODULE__.Sub`)
+  defp alias_part(part) when is_atom(part) or is_binary(part), do: to_string(part)
+  defp alias_part(part), do: Macro.to_string(part)
 
   @doc """
   Simplify info in AST to make them more human-readable.

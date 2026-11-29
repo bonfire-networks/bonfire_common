@@ -4,13 +4,24 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
 
   The hook modules below are defined in this file, which no app lists among its modules, so the registry scan can't find them: each test plants them in the behaviour registry by hand (see `behaviour_cache_invalidation_test.exs`).
   """
-  use ExUnit.Case, async: false
-
-  # bucket this into the backend CI leg: bare `ExUnit.Case` skips the tag that `Bonfire.Common.DataCase` applies
-  @moduletag :backend
+  # the data case, for the tests that write settings
+  use Bonfire.Common.DataCase, async: false
 
   alias Bonfire.Common.ExtensionBehaviour
   alias Bonfire.Common.Settings
+
+  # follows its path when it is written, and does not process what is read
+  defmodule FakeSetOnly do
+    @behaviour Bonfire.Common.SettingsHookModule
+
+    @impl true
+    def settings_hook_paths, do: [[:bonfire_common, :set_probe]]
+
+    @impl true
+    def settings_set(path, value) do
+      send(self(), {:set, __MODULE__, path, value})
+    end
+  end
 
   defmodule FakeHookA do
     @behaviour Bonfire.Common.SettingsHookModule
@@ -97,6 +108,110 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
       user = user_with_stored(%{bonfire_common: %{hook_probe: %{n: 1}}})
 
       assert read(user, :bonfire_common, [:hook_probe, :order]) == [:a, :b]
+    end
+  end
+
+  describe "settings write hooks" do
+    setup do
+      on_exit(fn ->
+        Application.delete_env(:bonfire_common, :set_probe)
+        for {key, _} <- Application.get_all_env(:bonfire_settings_baseline),
+            do: Application.delete_env(:bonfire_settings_baseline, key)
+      end)
+    end
+
+    test "a module with only settings_set/2 is called after an instance write, and with nil after a delete" do
+      register_hooks([FakeSetOnly])
+
+      assert {:ok, _} =
+               Settings.put([:bonfire_common, :set_probe, :on], true,
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], %{on: true}}
+
+      assert {:ok, _} =
+               Settings.delete([:bonfire_common, :set_probe],
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], nil}
+    end
+
+    test "it is not called for a write at user scope" do
+      register_hooks([FakeSetOnly])
+      user = Bonfire.Me.Fake.fake_user!()
+
+      # the positive first: the same write at instance scope calls it
+      assert {:ok, _} =
+               Settings.put([:bonfire_common, :set_probe, :on], true,
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, _, _}
+
+      assert {:ok, _} =
+               Settings.put([:bonfire_common, :set_probe, :on], false,
+                 current_user: user,
+                 scope: :user
+               )
+
+      refute_received {:set, _, _, _}
+    end
+
+    test "an ordinary write calls it once" do
+      register_hooks([FakeSetOnly])
+
+      assert {:ok, _} =
+               Settings.put([:bonfire_common, :set_probe, :on], true,
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], %{on: true}}
+      refute_received {:set, _, _, _}
+    end
+
+    test "a write that also carries a key of a hard-coded clause (here the language, Cldr) calls it once" do
+      register_hooks([FakeSetOnly])
+
+      assert {:ok, _} =
+               Settings.set(
+                 %{
+                   Bonfire.Common.Localise.Cldr => %{default_locale: "en"},
+                   bonfire_common: %{set_probe: %{on: true}}
+                 },
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], %{on: true}}
+      refute_received {:set, _, _, _}
+    end
+
+    test "reads of its path are unchanged: there is no settings_loaded/2 to run" do
+      register_hooks([FakeSetOnly])
+      user = user_with_stored(%{bonfire_common: %{set_probe: %{n: 1}}})
+
+      assert read(user, :bonfire_common, [:set_probe, :n]) == 1
+      refute_received {:set, _, _, _}
+      assert Bonfire.Common.SettingsHookModule.hooks()[:bonfire_common] in [nil, []]
+      assert [{[:bonfire_common, :set_probe], FakeSetOnly}] ==
+               Bonfire.Common.SettingsHookModule.hooks(:settings_set)[:bonfire_common]
+    end
+
+    test "a module with only settings_loaded/2 has no write hook, and still processes reads" do
+      register_hooks([FakeHookA])
+
+      assert Bonfire.Common.SettingsHookModule.hooks(:settings_set)[:bonfire_common] in [nil, []]
+      assert [{[:bonfire_common, :hook_probe], FakeHookA}] ==
+               Bonfire.Common.SettingsHookModule.hooks()[:bonfire_common]
+
+      user = user_with_stored(%{bonfire_common: %{hook_probe: %{n: 1}}})
+      assert read(user, :bonfire_common, [:hook_probe, :order]) == [:a]
     end
   end
 

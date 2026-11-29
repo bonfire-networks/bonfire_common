@@ -34,6 +34,9 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
     if settings do
       Logger.info("Loading instance Settings from DB into the app's Config")
 
+      # what the config files and the environment set is kept before the stored settings overwrite it, so removing a stored setting puts it back
+      Bonfire.Common.Settings.Baseline.snapshot(settings)
+
       put = Config.put_tree(settings, already_prepared: true)
 
       # generate an updated reverse router based on extensions that are enabled/disabled

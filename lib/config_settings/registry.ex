@@ -43,11 +43,33 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       end)
 
     # Process the entries for settings and config
+    settings = process_evaluated_entries(settings_evaluated_keys)
+
     %{
       config: process_evaluated_entries(config_evaluated_keys),
-      settings: process_evaluated_entries(settings_evaluated_keys)
+      settings: settings,
+      secrets: secrets_from(settings),
+      tracked: tracked_from(settings)
     }
   end
+
+  # The settings read with `track_overrides: true` at any of their read sites, by key (as for `secrets_from/1`), each with the options of its read sites.
+  defp tracked_from(settings) do
+    for {keys, %{opts: opts}} <- settings, is_list(keys), opt(opts, :track_overrides) == true, into: %{} do
+      {Bonfire.Common.Config.keys_tree(keys), opts}
+    end
+  end
+
+  # The settings read with `type: :secret` at any of their read sites, by key (with the otp_app first, as `Bonfire.Common.Config.keys_tree/1` gives it), each with the options of its read sites. Worked out when the registry is populated, so that asking whether a key is a secret (on every `Settings.set`) is one lookup.
+  defp secrets_from(settings) do
+    for {keys, %{opts: opts}} <- settings, is_list(keys), opt(opts, :type) == :secret, into: %{} do
+      {Bonfire.Common.Config.keys_tree(keys), opts}
+    end
+  end
+
+  defp opt(opts, key) when is_list(opts), do: if(Keyword.keyword?(opts), do: opts[key])
+  defp opt(%{} = opts, key), do: Map.get(opts, key)
+  defp opt(_, _), do: nil
 
   @doc """
   Pre-evaluate all keys in a single pass, returning a list of {evaluated_key, key_data} tuples.
@@ -199,6 +221,22 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def settings do
     cached_data().settings
   end
+
+  @doc """
+  The settings keys declared secret at a read site (`Settings.get(keys, default, type: :secret, ...)`), as a map of key, with the otp_app first, to the options of the read sites. Read from the cached registry, which is built on first use if it is not yet, so a `Settings.set` can never run before the registry knows what is secret.
+  """
+  def secrets do
+    Map.get(cached_data(), :secrets, %{})
+  end
+
+  @doc "Whether the key (with the otp_app first) is declared secret."
+  def secret?(keys) when is_list(keys), do: Map.has_key?(secrets(), keys)
+
+  @doc """
+  Whether `Bonfire.Common.Settings.Baseline` records that the instance overrides the key (with the otp_app first) even when no lower layer holds a value: it is declared with `track_overrides: true` at a read site, or is a secret (which implies it).
+  """
+  def tracked?(keys) when is_list(keys),
+    do: Map.has_key?(Map.get(cached_data(), :tracked, %{}), keys) or secret?(keys)
 
   @doc "Get all keys (both config and settings)"
   def all do

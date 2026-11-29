@@ -371,6 +371,9 @@ defmodule Bonfire.Common.Types do
 
       iex> maybe_to_float("abc", 0.0)
       0.0
+
+      iex> maybe_to_float(%{}, 0.0)
+      0.0
   """
   def maybe_to_float(val, fallback \\ 0)
   def maybe_to_float(num, _fallback) when is_float(num), do: num
@@ -379,7 +382,7 @@ defmodule Bonfire.Common.Types do
   def maybe_to_float(atom, fallback) when is_atom(atom),
     do: Atom.to_string(atom) |> maybe_to_float(fallback)
 
-  def maybe_to_float(str, fallback) do
+  def maybe_to_float(str, fallback) when is_binary(str) do
     case Float.parse(str) do
       {num, ""} ->
         num
@@ -392,6 +395,9 @@ defmodule Bonfire.Common.Types do
         fallback
     end
   end
+
+  # anything else (eg. a map or list, as remote data can have where a number is expected)
+  def maybe_to_float(_other, fallback), do: fallback
 
   @doc """
   Converts a value to an integer if possible. If the value is not an integer, it attempts to convert it to a float and then rounds it to the nearest integer. Otherwise it returns a fallback value (which defaults to 0 if not provided).

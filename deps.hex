@@ -63,3 +63,6 @@ nebulex_local = "~> 3.1"
 nebulex_distributed = "~> 3.3"
 nebulex_disk_lfu = "~> 3.1"
 
+
+# encrypted Ecto field type (`Bonfire.Common.Encrypted.Binary`) and its vault (`Bonfire.Common.Vault`), for secrets stored in the database
+cloak_ecto = "~> 1.3"

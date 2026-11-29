@@ -29,6 +29,8 @@ defmodule Bonfire.Common.Settings do
   use Bonfire.Common.Repo
   # import Bonfire.Me.Integration
   alias Bonfire.Common.Extend
+  alias Bonfire.Common.ConfigSettingsRegistry
+  alias Bonfire.Common.Secret
   use Bonfire.Common.Config
 
   # Disabled: load hooks are declared by modules implementing `Bonfire.Common.SettingsHookModule` now, not accumulated here at compile time (this module cannot name the extensions that own the settings).
@@ -83,6 +85,9 @@ defmodule Bonfire.Common.Settings do
   ## Options
     * `:otp_app` - Optionally specifies the OTP application for which to fetch settings. If none is specified, it will look at the (first) key and check if it references a known OTP application (i.e. an extension) or a module, in which case it will fetch settings from that application. Otherwise it will look in the configured top-level OTP app (see `Config.top_level_otp_app/0`).
     * `:scope` - Optionally defines the scope for settings retrieval (e.g., `:user`, `:account`, or `:instance`).
+    * `:default_from_env` - The name of an environment variable (`VAR_FILE` works too) that is the baseline: used when nothing is stored or configured for the key, in place of the `default`. It comes back as the string it is (no casting yet, see the TODO at `env_default/2`).
+    * `:track_overrides` - `true` makes `Bonfire.Common.Settings.Baseline` record that the instance overrides the key even when no config file or environment variable set it below (`Baseline.overridden?/2` is then exact for the key; `type: :secret` implies it). Cost: one entry in the baseline store for each such key the instance has stored.
+    * `:type` - `:secret` marks the key as a secret, wherever it is read or written: `set/2` and `put/3` encrypt its value with `Bonfire.Common.Vault` (the read-site registry knows the key, see `Bonfire.Common.ConfigSettingsRegistry.secrets/0`), a read of it without `type: :secret` gets the stored ciphertext, and a read with `type: :secret` returns a `Bonfire.Common.Secret` (opened with `Secret.reveal/1` where it is used) holding the most specific value, with where it came from in `Secret.source/1`: the current user's own (`:user`), the instance's stored one (`:instance`), or the layers below: the plain value in the app config, from the config files or the runtime config (`{:default_from_env, var}` when the read names the variable, else `:config`), then the variable itself (`{:default_from_env, var}`). The instance's stored value overwrites the config key in the app config (as ciphertext), and removing it puts the layer below back (see `Bonfire.Common.Settings.Baseline`).
   """
   Bonfire.Common.ConfigSettingsRegistration.def_registered_macro(
     :get,
@@ -109,7 +114,96 @@ defmodule Bonfire.Common.Settings do
 
     info(keys_tree, "Get settings in #{inspect(otp_app)} for", trace_skip: 1)
 
-    get_settings(keys_tree, default, otp_app, opts)
+    if opts[:type] == :secret,
+      do: get_secret(keys_tree, default, otp_app, opts),
+      else: get_settings(keys_tree, env_default(opts, default), otp_app, opts)
+  end
+
+  # With the option `default_from_env: "VAR"`, the environment variable (read with `Bonfire.Common.EnvSecrets.env_or_file/1`, so `VAR_FILE` works too) is the baseline: what the read gives when nothing is stored or configured for the key, in place of the code's default. The value is the string the variable holds.
+  # TODO: cast it to the setting's type once the settings overhaul's `type:` declares one (an integer, a boolean)
+  defp env_default(opts, default) do
+    with var when is_binary(var) <- opts[:default_from_env],
+         value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
+         true <- String.trim(value) != "" do
+      value
+    else
+      _ -> default
+    end
+  end
+
+  # A read with `type: :secret`: the most specific value set, as a `Bonfire.Common.Secret` that says where it came from (`Secret.source/1`), or the default when none is. The layers, most specific first: the current user's own (`:user`), the instance's stored value (`:instance`), then the layers the app config holds below it, which are read from the config key itself (the config files, then the environment as `config/runtime.exs` fills it: `{:default_from_env, var}` when the read names the variable, else `:config`), then `default_from_env:` itself (the variable, whose `_FILE` variant is read too, for a key the runtime config does not fill). A stored value is the vault's ciphertext (see `encrypt_secrets/1`); one that cannot be decrypted (the vault's key changed) is logged and skipped, so the layer below applies.
+  # The user's layer is asked only with a `current_user` in the options; `scope: :instance` skips it.
+  defp get_secret(keys, default, otp_app, opts) do
+    own =
+      if opts[:scope] != :instance and not is_nil(current_user(opts)),
+        do: stored_secret(keys, otp_app, [current_user: current_user(opts), one_scope_only: true], :user)
+
+    own ||
+      case instance_secret(keys, otp_app, opts) do
+        {:ok, secret} -> secret
+        # the instance cleared it: the layers below are not asked
+        :cleared -> default
+        :none -> secret_default(opts) || default
+      end
+  end
+
+  # The app config holds one value for the key, the top layer's: the instance's ciphertext when the key is overridden (`Baseline.overridden?/2`), else a plain value of the config files or the environment.
+  defp instance_secret(keys, otp_app, opts) do
+    stored = get_settings(keys, nil, otp_app, scope: :instance)
+
+    if Bonfire.Common.Settings.Baseline.overridden?(otp_app, keys) do
+      case stored do
+        text when is_binary(text) and text != "" ->
+          case Secret.decrypt(text, :instance) do
+            {:ok, secret} ->
+              {:ok, secret}
+
+            {:error, _} ->
+              error(keys, "a stored secret setting could not be decrypted, so the layer below is used")
+              below_secret(Bonfire.Common.Settings.Baseline.get(otp_app, keys), opts)
+          end
+
+        _ ->
+          :cleared
+      end
+    else
+      below_secret({:ok, stored}, opts)
+    end
+  end
+
+  defp below_secret({:ok, value}, opts) when is_binary(value) do
+    if String.trim(value) != "",
+      do: {:ok, Secret.new(value, if(var = opts[:default_from_env], do: {:default_from_env, var}, else: :config))},
+      else: :none
+  end
+
+  defp below_secret(_nothing, _opts), do: :none
+
+  defp stored_secret(keys, otp_app, opts, source) do
+    case get_settings(keys, nil, otp_app, opts) do
+      stored when is_binary(stored) and stored != "" ->
+        case Secret.decrypt(stored, source) do
+          {:ok, secret} ->
+            secret
+
+          {:error, _} ->
+            error(keys, "a stored secret setting could not be decrypted, so the next layer is used")
+            nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp secret_default(opts) do
+    with var when is_binary(var) <- opts[:default_from_env],
+         value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
+         true <- String.trim(value) != "" do
+      Secret.new(value, {:default_from_env, var})
+    else
+      _ -> nil
+    end
   end
 
   def __get__(key, default, opts) do
@@ -465,10 +559,15 @@ defmodule Bonfire.Common.Settings do
   defp do_save_instance_settings_to_app_config(new_data, opts) do
     if delete_key = opts[:delete_key] do
       Config.delete(delete_key, opts[:otp_app])
+      # the layers below (config files, then the environment) apply again, with no restart
+      Bonfire.Common.Settings.Baseline.restore(opts[:otp_app], delete_key)
     else
       # Config never re-runs load hooks on read, so what goes in is the hooked copy (the database keeps the raw data)
-      new_data
-      |> Bonfire.Common.SettingsHookModule.apply_hooks()
+      hooked = Bonfire.Common.SettingsHookModule.apply_hooks(new_data)
+      # what the stored settings are about to overwrite is kept, so removing one can put it back
+      Bonfire.Common.Settings.Baseline.snapshot(hooked, opts[:stored_before])
+
+      hooked
       |> Config.put_tree(already_prepared: true)
       |> debug("put in config")
     end
@@ -775,8 +874,20 @@ defmodule Bonfire.Common.Settings do
     repo().delete_many(Bonfire.Data.Identity.Settings)
   end
 
+  # The write hooks of `Bonfire.Common.SettingsHookModule` follow every write at instance scope, whichever clause below handled it (a write can carry keys of several), so they run here, once, after it.
+  defp set_with_hooks(attrs, opts) do
+    result = do_set_with_hooks(attrs, opts)
+
+    with {:ok, _} <- result,
+         :instance <- maybe_to_atom(opts[:scope] || e(attrs, :scope, nil)) do
+      Bonfire.Common.SettingsHookModule.apply_set_hooks(attrs)
+    end
+
+    result
+  end
+
   # TODO: find a better, more pluggable way to add hooks to settings
-  defp set_with_hooks(
+  defp do_set_with_hooks(
          %{Bonfire.Me.Users => %{undiscoverable: true}} = attrs,
          opts
        ) do
@@ -805,7 +916,7 @@ defmodule Bonfire.Common.Settings do
     result
   end
 
-  defp set_with_hooks(
+  defp do_set_with_hooks(
          %{Bonfire.Me.Users => %{undiscoverable: _}} = attrs,
          opts
        ) do
@@ -869,7 +980,7 @@ defmodule Bonfire.Common.Settings do
   # #1638: when the Oban federation-throughput preset/overrides change, apply the new
   # limits live (no restart) via Oban.scale_queue — after persisting (do_set updates Config,
   # which `apply_current` reads).
-  defp set_with_hooks(%{Bonfire.Common.ObanPresets => _} = attrs, opts) do
+  defp do_set_with_hooks(%{Bonfire.Common.ObanPresets => _} = attrs, opts) do
     result = do_set(attrs, opts)
     maybe_apply(Bonfire.Common.ObanPresets, :apply_current, [])
     maybe_reset_caches(attrs)
@@ -878,7 +989,7 @@ defmodule Bonfire.Common.Settings do
 
   # instance performance tuning: after the preset/toggles/knobs change, apply the diff live
   # (whitelisted ALTER SYSTEM + pg_reload_conf — see Settings.Calm.InstanceTuning)
-  defp set_with_hooks(%{Bonfire.Common.Settings.Calm.InstanceTuning => _} = attrs, opts) do
+  defp do_set_with_hooks(%{Bonfire.Common.Settings.Calm.InstanceTuning => _} = attrs, opts) do
     result = do_set(attrs, opts)
     maybe_apply(Bonfire.Common.Settings.Calm.InstanceTuning, :apply_current, [])
     maybe_reset_caches(attrs)
@@ -886,7 +997,7 @@ defmodule Bonfire.Common.Settings do
   end
 
   # a user's language also fills their account's, if it has none
-  defp set_with_hooks(%{Bonfire.Common.Localise.Cldr => %{default_locale: locale}} = attrs, opts) do
+  defp do_set_with_hooks(%{Bonfire.Common.Localise.Cldr => %{default_locale: locale}} = attrs, opts) do
     result = do_set(attrs, opts)
 
     with {:ok, _} <- result do
@@ -916,7 +1027,7 @@ defmodule Bonfire.Common.Settings do
 
   defp maybe_put_account_language(_locale, _scope, _opts), do: :skip
 
-  defp set_with_hooks(attrs, opts) do
+  defp do_set_with_hooks(attrs, opts) do
     result = do_set(attrs, opts)
     maybe_reset_caches(attrs)
     result
@@ -938,9 +1049,12 @@ defmodule Bonfire.Common.Settings do
   defp maybe_reset_caches(_), do: :skip
 
   defp do_set(attrs, opts) when is_map(attrs) do
-    attrs
-    |> maybe_to_keyword_list(true)
-    |> do_set(opts)
+    # the one place every write goes through (`put`, `set`, `delete`, the settings forms), so a key declared `type: :secret` is encrypted whatever wrote it
+    with {:ok, attrs} <- encrypt_secrets(attrs) do
+      attrs
+      |> maybe_to_keyword_list(true)
+      |> do_set(opts)
+    end
   end
 
   defp do_set(settings, opts) when is_list(settings) do
@@ -956,6 +1070,53 @@ defmodule Bonfire.Common.Settings do
       {:error, l("You need to be authenticated to change settings.")}
     end
   end
+
+  # Encrypts the value of each key declared secret (`get(keys, default, type: :secret)`, known from the registry, which is built on first use if it is not yet) with the vault, base64 in the JSON. A blank value is dropped, so a form's empty secret field keeps what is stored; `nil` is left alone, as that is how a key is removed. Keys are matched as written, with the otp_app first.
+  defp encrypt_secrets(attrs) do
+    ConfigSettingsRegistry.secrets()
+    |> Map.keys()
+    |> Enum.reduce_while({:ok, attrs}, fn path, {:ok, attrs} ->
+      with {:ok, value} when not is_nil(value) <- secret_fetch(attrs, path),
+           plain when is_binary(plain) <- secret_plain(value) do
+        if plain == "" do
+          {:cont, {:ok, secret_drop(attrs, path)}}
+        else
+          case Secret.encrypt(plain) do
+            {:ok, encrypted} -> {:cont, {:ok, secret_put(attrs, path, encrypted)}}
+            {:error, _} -> {:halt, {:error, l("A secret cannot be stored: there is no encryption key.")}}
+          end
+        end
+      else
+        _ -> {:cont, {:ok, attrs}}
+      end
+    end)
+  end
+
+  # a number-like value was converted to an integer on its way in
+  defp secret_plain(%Secret{} = secret), do: secret |> Secret.reveal() |> String.trim()
+  defp secret_plain(value) when is_binary(value), do: String.trim(value)
+  defp secret_plain(value) when is_integer(value), do: Integer.to_string(value)
+  # a text that is the name of an atom that exists (`"stored"`) was converted to it on its way in
+  defp secret_plain(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
+  defp secret_plain(_), do: nil
+
+  defp secret_fetch(map, []), do: {:ok, map}
+
+  defp secret_fetch(%{} = map, [key | rest]) when not is_struct(map) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> secret_fetch(value, rest)
+      :error -> :error
+    end
+  end
+
+  defp secret_fetch(_other, _path), do: :error
+
+  defp secret_put(map, [key], value), do: Map.put(map, key, value)
+  defp secret_put(map, [key | rest], value), do: Map.update!(map, key, &secret_put(&1, rest, value))
+
+  defp secret_drop(map, [key]), do: Map.delete(map, key)
+  defp secret_drop(map, [key | rest]), do: Map.update!(map, key, &secret_drop(&1, rest))
+
 
   def check_scope(scope \\ nil, opts) do
     current_user = current_user(opts)
@@ -1073,12 +1234,14 @@ defmodule Bonfire.Common.Settings do
   end
 
   defp set_for({:instance, scoped} = _scope_tuple, settings, opts) do
+    current = fetch_or_empty(scoped, opts) |> debug("set_for instance fetch_or_empty")
+
     with {:ok, %{json: new_data} = set} <-
-           fetch_or_empty(scoped, opts)
-           |> debug("set_for instance fetch_or_empty")
+           current
            |> upsert(settings, uid(scoped), Keyword.put(opts, :scope, :instance))
            |> debug("set_for instance upsert result") do
-      save_instance_settings_to_app_config(new_data, opts)
+      # what the instance stored before this write tells `Baseline` which keys it already overrode
+      save_instance_settings_to_app_config(new_data, Keyword.put(opts, :stored_before, e(current, :json, nil)))
       {:ok, set}
     end
   end
