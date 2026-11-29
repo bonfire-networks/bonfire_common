@@ -74,7 +74,9 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
     end
 
     setup_all do
-      ConfigSettingsRegistry.cached_data(test_modules())
+      # rebuild from these modules even when an earlier test already built the registry from the whole app (any `Settings.set` does, to know which keys are secret), and put the whole app's back after
+      ConfigSettingsRegistry.populate(test_modules())
+      on_exit(fn -> ConfigSettingsRegistry.populate() end)
       :ok
     end
 

@@ -70,7 +70,8 @@ defmodule Bonfire.Common.Settings.Baseline do
     end
   end
 
-  defp stored_before?([_ | _] = list, [key | rest]) do
+  # a keyword list only has atom keys
+  defp stored_before?([_ | _] = list, [key | rest]) when is_atom(key) do
     Keyword.keyword?(list) and match?({:ok, _}, Keyword.fetch(list, key)) and stored_before?(Keyword.fetch!(list, key), rest)
   end
 
@@ -78,21 +79,13 @@ defmodule Bonfire.Common.Settings.Baseline do
 
   defp current(otp_app, [first | rest]) do
     with {:ok, value} <- Application.fetch_env(otp_app, first),
-         {:ok, value} <- fetch_in(value, rest) do
+         {:ok, value} <- Bonfire.Common.Enums.fetch_in(value, rest) do
       {:value, value}
     else
       _ -> :none
     end
   end
 
-  defp fetch_in(value, []), do: {:ok, value}
-  defp fetch_in(%{} = map, [key | rest]) when not is_struct(map), do: with({:ok, v} <- Map.fetch(map, key), do: fetch_in(v, rest))
-
-  defp fetch_in(list, [key | rest]) when is_list(list) and list != [] do
-    if Keyword.keyword?(list), do: with({:ok, v} <- Keyword.fetch(list, key), do: fetch_in(v, rest)), else: :error
-  end
-
-  defp fetch_in(_other, _keys), do: :error
 
   @doc "Whether the key holds a value of the instance's stored settings (one was recorded and not restored since). Exact for a key that opts in with `track_overrides: true` at a read site and for a secret key, which are recorded even when no lower layer held a value. For any other key, only when a lower layer held a value."
   @spec overridden?(atom, [term]) :: boolean

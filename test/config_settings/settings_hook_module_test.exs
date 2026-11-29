@@ -50,7 +50,15 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
   end
 
   setup do
-    on_exit(fn -> ExtensionBehaviour.populate() end)
+    # put back the exact registry these tests replace (`register_hooks/1`), rather than rebuilding it: a rebuild left it without the payment gateways for the test modules that ran after these
+    original = :persistent_term.get(ExtensionBehaviour, nil)
+
+    on_exit(fn ->
+      if original,
+        do: :persistent_term.put(ExtensionBehaviour, original),
+        else: ExtensionBehaviour.populate()
+    end)
+
     :ok
   end
 

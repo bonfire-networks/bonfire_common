@@ -225,6 +225,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   @doc """
   The settings keys declared secret at a read site (`Settings.get(keys, default, type: :secret, ...)`), as a map of key, with the otp_app first, to the options of the read sites. Read from the cached registry, which is built on first use if it is not yet, so a `Settings.set` can never run before the registry knows what is secret.
   """
+  # TODO: build the registry at boot, before the endpoint takes requests, rather than on first use: the first `Settings.set` after boot now scans every module, and a test that reads the registry gets whichever modules an earlier test's write built it from
   def secrets do
     Map.get(cached_data(), :secrets, %{})
   end

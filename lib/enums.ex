@@ -228,6 +228,48 @@ defmodule Bonfire.Common.Enums do
     get_in(map, access_keys(keys, last_fallback))
   end
 
+  @doc """
+  Fetches the value at a path of keys in nested maps and keyword lists: `{:ok, value}`, or `:error` when the path is not there. Unlike `get_in/2` and `Bonfire.Common.E.ed/3`, a `nil` that is set is found (`{:ok, nil}`), keys are matched exactly as given (no atom/string variant is tried), and a list that is not a keyword list is a value, not something to search in.
+
+      iex> fetch_in(%{a: %{b: 1}}, [:a, :b])
+      {:ok, 1}
+
+      iex> fetch_in(%{a: nil}, [:a])
+      {:ok, nil}
+
+      iex> fetch_in(%{a: %{}}, [:a, :b])
+      :error
+
+      iex> fetch_in([a: [b: 2]], [:a, :b])
+      {:ok, 2}
+
+      iex> fetch_in(%{"a" => 1}, [:a])
+      :error
+
+      iex> fetch_in([free: false], ["gold"])
+      :error
+
+      iex> fetch_in(%{a: [1, 2]}, [:a, :b])
+      :error
+
+      iex> fetch_in(%{a: 1}, [])
+      {:ok, %{a: 1}}
+  """
+  def fetch_in(value, []), do: {:ok, value}
+
+  def fetch_in(%{} = map, [key | rest]) when not is_struct(map) do
+    with {:ok, v} <- Map.fetch(map, key), do: fetch_in(v, rest)
+  end
+
+  # a keyword list only has atom keys, so a string key is not in it
+  def fetch_in([_ | _] = list, [key | rest]) when is_atom(key) do
+    if Keyword.keyword?(list),
+      do: with({:ok, v} <- Keyword.fetch(list, key), do: fetch_in(v, rest)),
+      else: :error
+  end
+
+  def fetch_in(_other, _keys), do: :error
+
   def get_in_access_keys(map, keys, last_fallback) do
     try_access(fn -> get_in_access_keys!(map, keys, last_fallback) end, last_fallback)
   end
