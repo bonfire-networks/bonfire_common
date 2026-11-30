@@ -48,7 +48,8 @@ defmodule Bonfire.Common.Vault do
     do: "ENCRYPTION_KEY" |> secret() |> derive() || "SECRET_KEY_BASE" |> secret() |> derive()
 
   defp old_keys,
-    do: "ENCRYPTION_OLD_KEYS" |> secret() |> to_string() |> String.split(",") |> Enum.map(&derive/1)
+    do:
+      "ENCRYPTION_OLD_KEYS" |> secret() |> to_string() |> String.split(",") |> Enum.map(&derive/1)
 
   defp secret(name), do: EnvSecrets.env_or_file(name)
 

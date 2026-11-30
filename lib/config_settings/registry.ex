@@ -55,14 +55,20 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   # The settings read with `track_overrides: true` at any of their read sites, by key (as for `secrets_from/1`), each with the options of its read sites.
   defp tracked_from(settings) do
-    for {keys, %{opts: opts}} <- settings, is_list(keys), opt(opts, :track_overrides) == true, into: %{} do
+    for {keys, %{opts: opts}} <- settings,
+        is_list(keys),
+        opt(opts, :track_overrides) == true,
+        into: %{} do
       {Bonfire.Common.Config.keys_tree(keys), opts}
     end
   end
 
   # The settings read with `type: :secret` at any of their read sites, by key (with the otp_app first, as `Bonfire.Common.Config.keys_tree/1` gives it), each with the options of its read sites. Worked out when the registry is populated, so that asking whether a key is a secret (on every `Settings.set`) is one lookup.
   defp secrets_from(settings) do
-    for {keys, %{opts: opts}} <- settings, is_list(keys), opt(opts, :type) == :secret, into: %{} do
+    for {keys, %{opts: opts}} <- settings,
+        is_list(keys),
+        opt(opts, :type) == :secret,
+        into: %{} do
       {Bonfire.Common.Config.keys_tree(keys), opts}
     end
   end

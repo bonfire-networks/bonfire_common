@@ -59,7 +59,9 @@ defmodule Bonfire.Common.SecretSettingsTest do
 
       System.put_env(@env, "from the environment")
       assert "from the environment" == Settings.get(@plain_key, nil, default_from_env: @env)
-      assert "from the environment" == Settings.get(@plain_key, "code default", default_from_env: @env)
+
+      assert "from the environment" ==
+               Settings.get(@plain_key, "code default", default_from_env: @env)
     end
 
     test "a stored instance value beats it" do
@@ -74,7 +76,9 @@ defmodule Bonfire.Common.SecretSettingsTest do
     end
 
     test "VAR_FILE is read when VAR is not set" do
-      path = Path.join(System.tmp_dir!(), "secret_settings_test_#{System.unique_integer([:positive])}")
+      path =
+        Path.join(System.tmp_dir!(), "secret_settings_test_#{System.unique_integer([:positive])}")
+
       File.write!(path, "from the file\n")
       on_exit(fn -> File.rm(path) end)
       System.put_env(@env <> "_FILE", path)

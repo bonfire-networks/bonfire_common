@@ -20,20 +20,28 @@ defmodule Bonfire.Common.Settings.Baseline do
 
   def snapshot(tree, stored_before) when is_map(tree) or is_list(tree) do
     Enum.each(tree, fn
-      {otp_app, subtree} when is_atom(otp_app) -> snapshot_app(otp_app, [], subtree, stored_before)
-      _ -> :skip
+      {otp_app, subtree} when is_atom(otp_app) ->
+        snapshot_app(otp_app, [], subtree, stored_before)
+
+      _ ->
+        :skip
     end)
   end
 
   def snapshot(_, _), do: :ok
 
   # the same walk as `Bonfire.Common.Config.put_tree/2`: maps and keyword lists are subtrees, anything else (an empty list too) is a value
-  defp snapshot_app(otp_app, keys, tree, before) when is_map(tree) and not is_struct(tree) and map_size(tree) > 0,
-    do: Enum.each(tree, fn {key, value} -> snapshot_app(otp_app, keys ++ [key], value, before) end)
+  defp snapshot_app(otp_app, keys, tree, before)
+       when is_map(tree) and not is_struct(tree) and map_size(tree) > 0,
+       do:
+         Enum.each(tree, fn {key, value} ->
+           snapshot_app(otp_app, keys ++ [key], value, before)
+         end)
 
   defp snapshot_app(otp_app, keys, [_ | _] = tree, before) do
     if Keyword.keyword?(tree),
-      do: Enum.each(tree, fn {key, value} -> snapshot_app(otp_app, keys ++ [key], value, before) end),
+      do:
+        Enum.each(tree, fn {key, value} -> snapshot_app(otp_app, keys ++ [key], value, before) end),
       else: record(otp_app, keys, before)
   end
 
@@ -65,14 +73,19 @@ defmodule Bonfire.Common.Settings.Baseline do
 
   defp stored_before?(%{} = map, [key | rest]) when not is_struct(map) do
     case Map.fetch(map, key) do
-      {:ok, v} -> stored_before?(v, rest)
-      :error -> is_atom(key) and match?({:ok, _}, Map.fetch(map, to_string(key))) and stored_before?(Map.fetch!(map, to_string(key)), rest)
+      {:ok, v} ->
+        stored_before?(v, rest)
+
+      :error ->
+        is_atom(key) and match?({:ok, _}, Map.fetch(map, to_string(key))) and
+          stored_before?(Map.fetch!(map, to_string(key)), rest)
     end
   end
 
   # a keyword list only has atom keys
   defp stored_before?([_ | _] = list, [key | rest]) when is_atom(key) do
-    Keyword.keyword?(list) and match?({:ok, _}, Keyword.fetch(list, key)) and stored_before?(Keyword.fetch!(list, key), rest)
+    Keyword.keyword?(list) and match?({:ok, _}, Keyword.fetch(list, key)) and
+      stored_before?(Keyword.fetch!(list, key), rest)
   end
 
   defp stored_before?(_other, _path), do: false
@@ -85,7 +98,6 @@ defmodule Bonfire.Common.Settings.Baseline do
       _ -> :none
     end
   end
-
 
   @doc "Whether the key holds a value of the instance's stored settings (one was recorded and not restored since). Exact for a key that opts in with `track_overrides: true` at a read site and for a secret key, which are recorded even when no lower layer held a value. For any other key, only when a lower layer held a value."
   @spec overridden?(atom, [term]) :: boolean

@@ -136,7 +136,13 @@ defmodule Bonfire.Common.Settings do
   defp get_secret(keys, default, otp_app, opts) do
     own =
       if opts[:scope] != :instance and not is_nil(current_user(opts)),
-        do: stored_secret(keys, otp_app, [current_user: current_user(opts), one_scope_only: true], :user)
+        do:
+          stored_secret(
+            keys,
+            otp_app,
+            [current_user: current_user(opts), one_scope_only: true],
+            :user
+          )
 
     own ||
       case instance_secret(keys, otp_app, opts) do
@@ -159,7 +165,11 @@ defmodule Bonfire.Common.Settings do
               {:ok, secret}
 
             {:error, _} ->
-              error(keys, "a stored secret setting could not be decrypted, so the layer below is used")
+              error(
+                keys,
+                "a stored secret setting could not be decrypted, so the layer below is used"
+              )
+
               below_secret(Bonfire.Common.Settings.Baseline.get(otp_app, keys), opts)
           end
 
@@ -173,7 +183,12 @@ defmodule Bonfire.Common.Settings do
 
   defp below_secret({:ok, value}, opts) when is_binary(value) do
     if String.trim(value) != "",
-      do: {:ok, Secret.new(value, if(var = opts[:default_from_env], do: {:default_from_env, var}, else: :config))},
+      do:
+        {:ok,
+         Secret.new(
+           value,
+           if(var = opts[:default_from_env], do: {:default_from_env, var}, else: :config)
+         )},
       else: :none
   end
 
@@ -187,7 +202,11 @@ defmodule Bonfire.Common.Settings do
             secret
 
           {:error, _} ->
-            error(keys, "a stored secret setting could not be decrypted, so the next layer is used")
+            error(
+              keys,
+              "a stored secret setting could not be decrypted, so the next layer is used"
+            )
+
             nil
         end
 
@@ -997,7 +1016,10 @@ defmodule Bonfire.Common.Settings do
   end
 
   # a user's language also fills their account's, if it has none
-  defp do_set_with_hooks(%{Bonfire.Common.Localise.Cldr => %{default_locale: locale}} = attrs, opts) do
+  defp do_set_with_hooks(
+         %{Bonfire.Common.Localise.Cldr => %{default_locale: locale}} = attrs,
+         opts
+       ) do
     result = do_set(attrs, opts)
 
     with {:ok, _} <- result do
@@ -1082,8 +1104,11 @@ defmodule Bonfire.Common.Settings do
           {:cont, {:ok, secret_drop(attrs, path)}}
         else
           case Secret.encrypt(plain) do
-            {:ok, encrypted} -> {:cont, {:ok, secret_put(attrs, path, encrypted)}}
-            {:error, _} -> {:halt, {:error, l("A secret cannot be stored: there is no encryption key.")}}
+            {:ok, encrypted} ->
+              {:cont, {:ok, secret_put(attrs, path, encrypted)}}
+
+            {:error, _} ->
+              {:halt, {:error, l("A secret cannot be stored: there is no encryption key.")}}
           end
         end
       else
@@ -1112,11 +1137,12 @@ defmodule Bonfire.Common.Settings do
   defp secret_fetch(_other, _path), do: :error
 
   defp secret_put(map, [key], value), do: Map.put(map, key, value)
-  defp secret_put(map, [key | rest], value), do: Map.update!(map, key, &secret_put(&1, rest, value))
+
+  defp secret_put(map, [key | rest], value),
+    do: Map.update!(map, key, &secret_put(&1, rest, value))
 
   defp secret_drop(map, [key]), do: Map.delete(map, key)
   defp secret_drop(map, [key | rest]), do: Map.update!(map, key, &secret_drop(&1, rest))
-
 
   def check_scope(scope \\ nil, opts) do
     current_user = current_user(opts)
@@ -1241,7 +1267,11 @@ defmodule Bonfire.Common.Settings do
            |> upsert(settings, uid(scoped), Keyword.put(opts, :scope, :instance))
            |> debug("set_for instance upsert result") do
       # what the instance stored before this write tells `Baseline` which keys it already overrode
-      save_instance_settings_to_app_config(new_data, Keyword.put(opts, :stored_before, e(current, :json, nil)))
+      save_instance_settings_to_app_config(
+        new_data,
+        Keyword.put(opts, :stored_before, e(current, :json, nil))
+      )
+
       {:ok, set}
     end
   end

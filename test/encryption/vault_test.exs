@@ -48,11 +48,15 @@ defmodule Bonfire.Common.VaultTest do
   # what the type stores, as the column holds it
   defp write!(value) do
     {:ok, dumped} = Ecto.Type.adapter_dump(Ecto.Adapters.Postgres, Encrypted.Binary, value)
-    %{rows: [[id]]} = repo().query!("INSERT INTO #{@table} (secret) VALUES ($1) RETURNING id", [dumped])
+
+    %{rows: [[id]]} =
+      repo().query!("INSERT INTO #{@table} (secret) VALUES ($1) RETURNING id", [dumped])
+
     id
   end
 
-  defp raw(id), do: repo().query!("SELECT secret FROM #{@table} WHERE id = $1", [id]).rows |> hd() |> hd()
+  defp raw(id),
+    do: repo().query!("SELECT secret FROM #{@table} WHERE id = $1", [id]).rows |> hd() |> hd()
 
   # what the type loads: a secret, which only `Secret.reveal/1` opens
   defp load(id), do: Ecto.Type.adapter_load(Ecto.Adapters.Postgres, Encrypted.Binary, raw(id))

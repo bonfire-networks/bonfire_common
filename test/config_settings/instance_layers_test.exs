@@ -27,7 +27,7 @@ defmodule Bonfire.Common.InstanceLayersTest do
       ConfigSettingsRegistry,
       original
       |> Map.update(:secrets, %{}, &Map.put(&1, @secret, @secret_opts))
-      |> Map.update(:tracked, %{}, &Map.put(&1, @tracked, [track_overrides: true]))
+      |> Map.update(:tracked, %{}, &Map.put(&1, @tracked, track_overrides: true))
     )
 
     on_exit(fn ->
@@ -71,7 +71,10 @@ defmodule Bonfire.Common.InstanceLayersTest do
   end
 
   test "a nested ordinary setting is back too, beside its siblings" do
-    Application.put_env(:bonfire_common, :layer_nested, a: "from the runtime config", b: "sibling")
+    Application.put_env(:bonfire_common, :layer_nested,
+      a: "from the runtime config",
+      b: "sibling"
+    )
 
     assert {:ok, _} = put_instance(@nested, "stored by the instance")
     assert "stored by the instance" == Config.get(@nested)
@@ -157,6 +160,7 @@ defmodule Bonfire.Common.InstanceLayersTest do
 
       assert {:ok, _} = put_instance(@plain, "second")
       assert [] == baseline_entries()
+
       # (a string value is read back as an atom: `Settings.put` converts values with `input_to_atoms`)
       assert :second == Config.get(@plain)
 
@@ -223,7 +227,8 @@ defmodule Bonfire.Common.InstanceLayersTest do
 
   # only the probes' own entries: the instance's other stored settings are recorded too
   defp baseline_entries do
-    for {{:bonfire_common, [key | _]}, _} = entry <- Application.get_all_env(:bonfire_settings_baseline),
+    for {{:bonfire_common, [key | _]}, _} = entry <-
+          Application.get_all_env(:bonfire_settings_baseline),
         key in [:layer_probe, :layer_nested, :layer_secret, :layer_tracked],
         do: entry
   end
@@ -236,6 +241,8 @@ defmodule Bonfire.Common.InstanceLayersTest do
     assert nil == Settings.get(@secret, nil, @secret_opts)
 
     assert {:ok, _} = delete_instance(@secret)
-    assert "from_the_runtime_config" == Settings.get(@secret, nil, @secret_opts) |> Secret.reveal()
+
+    assert "from_the_runtime_config" ==
+             Settings.get(@secret, nil, @secret_opts) |> Secret.reveal()
   end
 end

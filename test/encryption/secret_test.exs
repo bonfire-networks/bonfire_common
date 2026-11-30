@@ -16,7 +16,10 @@ defmodule Bonfire.Common.SecretTest do
   test "inspect shows that it is redacted, and not the value" do
     assert "**redacted**" == inspect(secret())
     refute inspect(secret(), structs: false) =~ @value
-    refute inspect(secret(), structs: false, limit: :infinity, printable_limit: :infinity) =~ @value
+
+    refute inspect(secret(), structs: false, limit: :infinity, printable_limit: :infinity) =~
+             @value
+
     refute inspect(secret(), pretty: true) =~ @value
   end
 

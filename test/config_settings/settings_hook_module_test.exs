@@ -123,6 +123,7 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
     setup do
       on_exit(fn ->
         Application.delete_env(:bonfire_common, :set_probe)
+
         for {key, _} <- Application.get_all_env(:bonfire_settings_baseline),
             do: Application.delete_env(:bonfire_settings_baseline, key)
       end)
@@ -207,6 +208,7 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
       assert read(user, :bonfire_common, [:set_probe, :n]) == 1
       refute_received {:set, _, _, _}
       assert Bonfire.Common.SettingsHookModule.hooks()[:bonfire_common] in [nil, []]
+
       assert [{[:bonfire_common, :set_probe], FakeSetOnly}] ==
                Bonfire.Common.SettingsHookModule.hooks(:settings_set)[:bonfire_common]
     end
@@ -215,6 +217,7 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
       register_hooks([FakeHookA])
 
       assert Bonfire.Common.SettingsHookModule.hooks(:settings_set)[:bonfire_common] in [nil, []]
+
       assert [{[:bonfire_common, :hook_probe], FakeHookA}] ==
                Bonfire.Common.SettingsHookModule.hooks()[:bonfire_common]
 
