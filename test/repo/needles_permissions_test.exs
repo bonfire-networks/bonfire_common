@@ -57,6 +57,62 @@ defmodule Bonfire.Common.NeedlesPermissionsTest do
     end
   end
 
+  describe "exists?/2" do
+    setup %{owner: owner} do
+      # a "mentions"-boundary post with no @mention is visible to its author only
+      {:ok, private} =
+        Bonfire.Posts.publish(
+          current_user: owner,
+          post_attrs: %{post_content: %{html_body: Faker.Lorem.sentence()}},
+          boundary: "mentions"
+        )
+
+      {:ok, private: private}
+    end
+
+    test "checks the boundaries for the given current user", context do
+      refute Needles.exists?([id: context.private.id], current_user: context.other),
+             "someone who cannot see the object gets false"
+
+      assert Needles.exists?([id: context.private.id], current_user: context.owner),
+             "someone who can see it gets true"
+
+      assert Needles.exists?([id: context.post.id], current_user: context.other),
+             "control: a public object exists for anyone"
+    end
+
+    test "checks as a guest when there is no current user", context do
+      refute Needles.exists?(id: context.private.id)
+      refute Needles.exists?(context.private.id)
+
+      assert Needles.exists?(id: context.post.id), "control: a public object exists for a guest"
+      assert Needles.exists?(context.post.id)
+    end
+
+    test "an explicit skip_boundary_check with no current user is unchecked", context do
+      assert Needles.exists?([id: context.private.id], skip_boundary_check: true)
+      assert Needles.exists?(context.private.id, skip_boundary_check: true)
+    end
+
+    test "an explicit skip_boundary_check wins over the current user", context do
+      assert Needles.exists?([id: context.private.id],
+               current_user: context.other,
+               skip_boundary_check: true
+             )
+
+      refute Needles.exists?([id: context.private.id],
+               current_user: context.other,
+               skip_boundary_check: false
+             )
+    end
+
+    test "false for an object that does not exist", context do
+      refute Needles.exists?([id: Needle.UID.generate(Bonfire.Data.Social.Post)],
+               current_user: context.owner
+             )
+    end
+  end
+
   describe "get/2 given an already loaded object" do
     test "returns that same object to a viewer the boundaries allow", context do
       assert {:ok, got} =
