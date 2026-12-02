@@ -36,7 +36,7 @@ want = "~> 2.0"
 
 # earmark = "~> 1.4.46" # handle markdown (deprecated)
 # earmark_parser = "~> 1.4.37" # parse markdown (we can let earmark specify the version)
-mdex = "~> 0.14.1" # handle markdown
+mdex = "~> 0.15" # handle markdown
 
 # syntax highlighting
 lumis = "~> 0.10"
