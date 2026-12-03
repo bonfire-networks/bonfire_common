@@ -1205,8 +1205,24 @@ defmodule Bonfire.Common.Enums do
       object
   end
 
-  @doc "Recursively converts all nested structs to maps."
-  def nested_structs_to_maps(struct = %type{}) when type != DateTime,
+  @value_structs Application.compile_env(
+                   :bonfire_common,
+                   [__MODULE__, :value_structs],
+                   [DateTime, NaiveDateTime, Date, Time, Decimal]
+                 )
+
+  @doc """
+  Recursively converts all nested structs to maps. Structs that hold a single value (dates, times, `Decimal`, geometries: the `:value_structs` of this module's config, read at compile time) are kept as they are, at any depth.
+
+      iex> nested_structs_to_maps(%{at: ~U[2026-12-02 10:00:00Z], amount: Decimal.new("0.10")})
+      %{at: ~U[2026-12-02 10:00:00Z], amount: Decimal.new("0.10")}
+
+      iex> nested_structs_to_maps([a: %{b: Date.new!(2026, 12, 2)}])
+      %{a: %{b: ~D[2026-12-02]}}
+  """
+  def nested_structs_to_maps(%type{} = value) when type in @value_structs, do: value
+
+  def nested_structs_to_maps(%_{} = struct),
     do: struct_to_map(struct) |> nested_structs_to_maps()
 
   def nested_structs_to_maps(enum) when is_map(enum) or is_list(enum) do
@@ -1220,6 +1236,41 @@ defmodule Bonfire.Common.Enums do
   end
 
   def nested_structs_to_maps(v), do: v
+
+  @doc """
+  JSON of a struct, map or list and the structs in it (as `nested_structs_to_maps/1` turns them into maps), with each `Decimal` written as a JSON number with its exact digits, where Jason would write a string. The other value structs keep their own JSON encoding (a date as a string, a geometry as GeoJSON).
+
+      iex> nested_structs_to_json(%{amount: Decimal.new("0.10")})
+      ~s({"amount":0.10})
+
+      iex> nested_structs_to_json(%{items: [%{amount: Decimal.new("5")}], note: "5"})
+      ~s({"items":[{"amount":5}],"note":"5"})
+
+      iex> nested_structs_to_json(%{at: ~U[2026-12-02 10:00:00Z]})
+      ~s({"at":"2026-12-02T10:00:00Z"})
+
+      iex> nested_structs_to_json(%{at: %Geo.Point{coordinates: {3.5, 50.1}}}) |> Jason.decode!()
+      %{"at" => %{"type" => "Point", "coordinates" => [3.5, 50.1]}}
+  """
+  def nested_structs_to_json(data) do
+    data
+    |> nested_structs_to_maps()
+    |> decimals_to_json_numbers()
+    |> Jason.encode!()
+  end
+
+  defp decimals_to_json_numbers(%Decimal{} = decimal),
+    do: Jason.Fragment.new(Decimal.to_string(decimal, :normal))
+
+  defp decimals_to_json_numbers(%_{} = value), do: value
+
+  defp decimals_to_json_numbers(%{} = map),
+    do: Map.new(map, fn {k, v} -> {k, decimals_to_json_numbers(v)} end)
+
+  defp decimals_to_json_numbers(list) when is_list(list),
+    do: Enum.map(list, &decimals_to_json_numbers/1)
+
+  defp decimals_to_json_numbers(other), do: other
 
   @doc """
   Merges two maps/structs into a struct. Given a `module` (1st arg), first coerces `first` into that struct type and then overlays `precedence`; without a module it just delegates to `maybe_merge_to_struct/3`.

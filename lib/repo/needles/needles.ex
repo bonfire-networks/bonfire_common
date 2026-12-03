@@ -137,12 +137,13 @@ defmodule Bonfire.Common.Needles do
   def exists?(filters, opts) when is_binary(filters),
     do:
       filter_one(filters)
-      |> pointer_query(opts ++ [skip_boundary_check: true])
+      |> pointer_query(opts)
       |> repo().exists?()
 
+  # boundaries are checked (for `:see`), as a guest when there is no current user, unless the caller passes `skip_boundary_check: true`
   def exists?(filters, opts),
     do:
-      pointer_query(filters, opts ++ [skip_boundary_check: true])
+      pointer_query(filters, opts)
       |> repo().exists?()
 
   @doc """
