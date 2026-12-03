@@ -41,7 +41,9 @@ defmodule Bonfire.Common.SettingsReplaceTest do
     assert {:ok, _} = put_instance(@links, "Old link": "https://old.example")
 
     assert {:ok, _} =
-             put_instance(@links, [%{name: "New link", url: "https://new.example"}], replace: true)
+             put_instance(@links, [%{name: "New link", url: "https://new.example"}],
+               replace: true
+             )
 
     assert the_url(Settings.get(@links, nil, scope: :instance)) == "https://new.example"
     assert the_url(stored(@links)) == "https://new.example"
@@ -52,7 +54,9 @@ defmodule Bonfire.Common.SettingsReplaceTest do
     assert {:ok, _} = put_instance(@links, "Old link": "https://old.example")
 
     assert {:ok, _} =
-             put_instance(@links, [%{name: "New link", url: "https://new.example"}], replace: true)
+             put_instance(@links, [%{name: "New link", url: "https://new.example"}],
+               replace: true
+             )
 
     assert Settings.get(@title, nil, scope: :instance) == "Riverside"
     assert stored(@title) == "Riverside"
@@ -78,5 +82,16 @@ defmodule Bonfire.Common.SettingsReplaceTest do
 
     assert the_url(Settings.get(@app_links, nil, scope: :instance)) == "https://new.example"
     assert the_url(stored(@app_links)) == "https://new.example"
+  end
+
+  test "saving settings for a scope that is not stored returns an error instead of raising" do
+    unstored_account = %{id: Needle.ULID.generate()}
+
+    assert {:error, _} =
+             Settings.put(@title, "x",
+               scope: :account,
+               current_account: unstored_account,
+               skip_boundary_check: true
+             )
   end
 end

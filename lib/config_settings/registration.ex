@@ -74,9 +74,42 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
         # timestamp: DateTime.utc_now()
       })
 
-    # Store in module attribute
-    Module.put_attribute(caller.module, :bonfire_config_keys, registration)
+    # module attributes in a key are expanded from the calling module
+    registration =
+      if Map.has_key?(registration, :keys),
+        do: Map.update!(registration, :keys, &expand_key(&1, caller)),
+        else: registration
+
+    # a key only known at runtime (a variable, a call...) has no fixed value to list, so it is not registered
+    if literal_key?(registration[:keys]) do
+      # Store in module attribute
+      Module.put_attribute(caller.module, :bonfire_config_keys, registration)
+    end
   end
+
+  # replaces `@attr` with the attribute's value when the calling module has set it, and joins `list ++ list`
+  defp expand_key({:@, _, [{name, _, ctx}]} = ast, caller) when is_atom(name) and is_atom(ctx) do
+    if Module.has_attribute?(caller.module, name),
+      do: Module.get_attribute(caller.module, name),
+      else: ast
+  end
+
+  defp expand_key({:++, meta, [left, right]}, caller) do
+    case {expand_key(left, caller), expand_key(right, caller)} do
+      {left, right} when is_list(left) and is_list(right) -> left ++ right
+      {left, right} -> {:++, meta, [left, right]}
+    end
+  end
+
+  defp expand_key(keys, caller) when is_list(keys), do: Enum.map(keys, &expand_key(&1, caller))
+  defp expand_key(key, _caller), do: key
+
+  defp literal_key?(key) when is_atom(key) or is_binary(key) or is_number(key), do: true
+  defp literal_key?({:__aliases__, _, parts}) when is_list(parts), do: true
+  defp literal_key?({:__MODULE__, _, ctx}) when is_atom(ctx), do: true
+  defp literal_key?(keys) when is_list(keys), do: Enum.all?(keys, &literal_key?/1)
+  defp literal_key?({a, b}), do: literal_key?(a) and literal_key?(b)
+  defp literal_key?(_), do: false
 
   @doc """
   Registers, at compile time, a read site that also declares the setting: as `register_key/6`, plus the declaration (a keyword list of metadata such as `name:`, `category:`, `type:` and `scopes:`), kept as AST so that `l()` strings are translated when they are read, not when they are registered. Returns code to put before the read (`nil` when there's none, see `register_or_quote/2`).

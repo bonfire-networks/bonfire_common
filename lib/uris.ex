@@ -234,6 +234,11 @@ defmodule Bonfire.Common.URIs do
     end
   end
 
+  @doc "Turns the router's escaped user (`/%40name`) and group (`/%2Bname`) path prefixes back into `/@name` and `/+name`."
+  def unescape_handle_prefix("/%40" <> username), do: "/@" <> username
+  def unescape_handle_prefix("/%2B" <> username), do: "/+" <> username
+  def unescape_handle_prefix(path), do: path
+
   @doc """
   Returns the path (URL on the local instance) for the given object/struct (eg. a User), view or schema module, or path name (atom defined in routes), along with optional arguments.
 
@@ -285,14 +290,8 @@ defmodule Bonfire.Common.URIs do
                 end
               end
             ) do
-      "/%40" <> username ->
-        "/@" <> username
-
-      "/%2B" <> username ->
-        "/+" <> username
-
       path when is_binary(path) ->
-        path
+        unescape_handle_prefix(path)
 
       other ->
         warn(other, "Router didn't return a valid path")
