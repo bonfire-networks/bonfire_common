@@ -50,7 +50,7 @@ defmodule Bonfire.Common.Needles.Preload do
       when is_list(keys) and length(keys) == 1 do
     # TODO: handle any size list and merge with accelerator?
     key = List.first(keys)
-    debug(key, "list with one key")
+    # debug(key, "list with one key")
     maybe_preload_pointers(object, key, opts)
   end
 
@@ -68,7 +68,7 @@ defmodule Bonfire.Common.Needles.Preload do
   end
 
   def maybe_preload_pointers(object, {key, nested_keys}, opts) do
-    debug(nested_keys, "key #{inspect(key)} with nested keys")
+    # debug(nested_keys, "key #{inspect(key)} with nested keys")
 
     object
     |> maybe_preload_pointer(opts)

@@ -146,7 +146,7 @@ defmodule Bonfire.Common.Extend do
 
         (is_nil(modularity) or modularity == module or enabled_value?(modularity)) and
             do_is_extension_enabled?(opts[:otp_app], opts) ->
-          debug(module, "module is not disabled or swapped, and extension is not disabled")
+          # debug(module, "module is not disabled or swapped, and extension is not disabled")
           module
 
         is_atom(modularity) and module_enabled?(modularity, opts) ->
@@ -560,9 +560,12 @@ defmodule Bonfire.Common.Extend do
 
   # Reads a key from the top-level app's compile-time project metadata (a baked module attribute, so release-safe). Shared by the `required_deps` and `known_extension_names` readers. Deliberately avoids any `bonfire_common` module (only builtins + the cross-app `Bonfire.Application`): it sits on the `Config.get` -> `keys_tree` path, which core modules evaluate at compile time, so pulling in e.g. `Utils` here would deadlock the compiler.
   def project_metadata(key, default \\ nil) do
-    if Code.ensure_loaded?(Bonfire.Application) and
-         function_exported?(Bonfire.Application, :project, 0) do
-      Bonfire.Application.project() |> List.wrap() |> Keyword.get(key, default)
+    # the app module isn't a bonfire_common dep, so read it from config with the builtin (`maybe_module` and `Config.app_module/0` can't be used here, see above)
+    app_module = Application.get_env(:bonfire_common, :app_module)
+
+    if app_module && Code.ensure_loaded?(app_module) &&
+         function_exported?(app_module, :project, 0) do
+      app_module.project() |> List.wrap() |> Keyword.get(key, default)
     else
       default
     end
@@ -684,7 +687,8 @@ defmodule Bonfire.Common.Extend do
         {app_name, true}
       end
       |> Map.new()
-      |> info("caching loaded app names")
+      # |> info("caching loaded app names")
+      |> tap(&debug(map_size(&1), "caching loaded app names, count"))
       |> :persistent_term.put(@loaded_apps_names_key, ...)
 
       apps_map

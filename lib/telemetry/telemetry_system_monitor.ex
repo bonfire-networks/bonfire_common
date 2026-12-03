@@ -71,14 +71,18 @@ defmodule Bonfire.Common.Telemetry.SystemMonitor do
       to ->
         title = "Alert: #{alarm_name}"
 
-        Bonfire.Mailer.new(
-          subject: "[System alert from Bonfire] " <> title,
-          html_body:
-            title <>
-              "<p><pre>" <> String.replace(alarm_description, "\n", "<br/>") <> "</pre></p>",
-          text_body: title <> " " <> alarm_description
-        )
-        |> Bonfire.Mailer.send_async(to)
+        if mailer = Bonfire.Common.Extend.maybe_module(Bonfire.Mailer) do
+          mailer.new(
+            subject: "[System alert from Bonfire] " <> title,
+            html_body:
+              title <>
+                "<p><pre>" <> String.replace(alarm_description, "\n", "<br/>") <> "</pre></p>",
+            text_body: title <> " " <> alarm_description
+          )
+          |> mailer.send_async(to)
+        else
+          warn("Bonfire.Mailer is not available to send the alert")
+        end
     end
   end
 

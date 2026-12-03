@@ -111,7 +111,9 @@ defmodule Bonfire.Common.Testing do
     wallaby_started? =
       if browser_run? do
         try do
-          Application.put_env(:wallaby, :base_url, Bonfire.Web.Endpoint.url())
+          if endpoint = Bonfire.Common.Extend.maybe_module(Bonfire.Web.Endpoint),
+            do: Application.put_env(:wallaby, :base_url, endpoint.url())
+
           chromedriver_path = Bonfire.Common.Config.get([:wallaby, :chromedriver, :path])
 
           if chromedriver_path && File.exists?(chromedriver_path) do
@@ -139,8 +141,9 @@ defmodule Bonfire.Common.Testing do
      - Edsger W. Dijkstra
     """)
 
-    if System.get_env("OBSERVE") do
-      Bonfire.Application.observer()
+    with true <- System.get_env("OBSERVE") != nil,
+         app when not is_nil(app) <- Bonfire.Common.Extend.maybe_module(Bonfire.Application) do
+      app.observer()
     end
 
     # ExUnit.configuration()

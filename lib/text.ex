@@ -301,17 +301,17 @@ defmodule Bonfire.Common.Text do
     length_minus_1 = length - 1
 
     case input do
-      <<result::binary-size(length_minus_1), @sentence_seperator, _::binary>> ->
+      <<result::binary-size(^length_minus_1), @sentence_seperator, _::binary>> ->
         # debug("the substring ends with seperator (eg. -)")
         # i. e. "abc-def-ghi", 8 or "abc-def-", 8 -> "abc-def"
         result
 
-      <<result::binary-size(length), @sentence_seperator, _::binary>> ->
+      <<result::binary-size(^length), @sentence_seperator, _::binary>> ->
         #  debug("the next char after the substring is seperator")
         # i. e. "abc-def-ghi", 7 or "abc-def-", 7 -> "abc-def"
         result
 
-      <<_::binary-size(length)>> ->
+      <<_::binary-size(^length)>> ->
         # debug("it is the exact length string")
         # i. e. "abc-def", 7 -> "abc-def"
         input
@@ -353,17 +353,17 @@ defmodule Bonfire.Common.Text do
     length_minus_1 = length - 1
 
     case input do
-      <<result::binary-size(length_minus_1), "_", _::binary>> ->
+      <<result::binary-size(^length_minus_1), "_", _::binary>> ->
         # debug("the substring ends with seperator (eg. -)")
         # i. e. "abc-def-ghi", 8 or "abc-def-", 8 -> "abc-def"
         result
 
-      <<result::binary-size(length), "_", _::binary>> ->
+      <<result::binary-size(^length), "_", _::binary>> ->
         #  debug("the next char after the substring is seperator")
         # i. e. "abc-def-ghi", 7 or "abc-def-", 7 -> "abc-def"
         result
 
-      <<_::binary-size(length)>> ->
+      <<_::binary-size(^length)>> ->
         # debug("it is the exact length string")
         # i. e. "abc-def", 7 -> "abc-def"
         input
@@ -1321,7 +1321,7 @@ defmodule Bonfire.Common.Text do
           |> Enum.with_index()
           |> Enum.reduce({markdown, %{}}, fn {{from, to}, i}, {text, codes} ->
             token = "#{prefix}#{i}x"
-            <<before::binary-size(from), code::binary-size(to - from), rest::binary>> = text
+            <<before::binary-size(^from), code::binary-size(^to - ^from), rest::binary>> = text
             {before <> token <> rest, Map.put(codes, token, code)}
           end)
 

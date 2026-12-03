@@ -95,6 +95,9 @@ defmodule Bonfire.Common.Enums do
 
   def id({:ok, other}), do: id(other)
 
+  # nil is routinely passed on purpose (e.g. optional or not-yet-set objects), so no log
+  def id(nil), do: nil
+
   def id(id) do
     e = "Expected an ID (or an object with one)"
     # throw {:error, e}
@@ -2226,11 +2229,28 @@ defmodule Bonfire.Common.Enums do
     has_tuple_key?(enum, :ok)
   end
 
-  @doc "Returns true only if the value explicitly contains an `:error` result tuple."
+  @doc """
+  Returns true only if the value explicitly contains an `:error` result tuple.
+
+  Checks if there are any `:error` tuples in the enumerable.
+
+  ## Examples
+
+      iex> Bonfire.Common.Enums.has_error?([{:ok, 1}, {:error, "failed"}])
+      true
+
+      iex> Bonfire.Common.Enums.has_error?([{:ok, 1}])
+      false
+  """
   def has_error?({:error, _}), do: true
   def has_error?({:ok, _}), do: false
   def has_error?(list) when is_list(list), do: Enum.any?(list, &has_error?/1)
   def has_error?(_), do: false
+
+  # TODO: unreachable, as the clause above matches everything; kept for reference of the `has_tuple_key?/2` based check
+  # def has_error?(enum) do
+  #   has_tuple_key?(enum, :error)
+  # end
 
   @doc """
   Checks if all tuples in the enumerable are `:ok`.
@@ -2245,21 +2265,6 @@ defmodule Bonfire.Common.Enums do
   """
   def all_ok?(enum) do
     !has_error?(enum)
-  end
-
-  @doc """
-  Checks if there are any `:error` tuples in the enumerable.
-
-  ## Examples
-
-      iex> Bonfire.Common.Enums.has_error?([{:ok, 1}, {:error, "failed"}])
-      true
-
-      iex> Bonfire.Common.Enums.has_error?([{:ok, 1}])
-      false
-  """
-  def has_error?(enum) do
-    has_tuple_key?(enum, :error)
   end
 
   @doc """

@@ -337,7 +337,9 @@ defmodule Bonfire.Common.Media do
   def image_url(%{image: %{url: url}}, _opts) when is_binary(url), do: url
 
   def image_url(%{icon: %{path: "http" <> _ = url}}, _opts) do
-    if Files.has_extension?(url, @image_exts), do: url, else: nil
+    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
+      do: url,
+      else: nil
   end
 
   def image_url(%{image: %{id: _} = media}, opts),
@@ -347,7 +349,9 @@ defmodule Bonfire.Common.Media do
       )
 
   def image_url(%{path: "http" <> _ = url} = _media, _opts) do
-    if Files.has_extension?(url, @image_exts), do: url, else: nil
+    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
+      do: url,
+      else: nil
   end
 
   def image_url(%{path: _} = media, opts) do
@@ -356,7 +360,11 @@ defmodule Bonfire.Common.Media do
         fallback_return: nil
       )
 
-    if Files.has_extension?(url || "", @image_exts), do: url, else: nil
+    if Utils.maybe_apply(Files, :has_extension?, [url || "", @image_exts],
+         fallback_return: false
+       ),
+       do: url,
+       else: nil
   end
 
   def image_url(%{image_id: image_id}, opts) when is_binary(image_id),
@@ -423,11 +431,15 @@ defmodule Bonfire.Common.Media do
   def banner_url(%{image: %{url: url}}, _opts) when is_binary(url), do: url
 
   def banner_url(%{image: %{path: "http" <> _ = url}}, _opts) do
-    if Files.has_extension?(url, @image_exts), do: url, else: nil
+    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
+      do: url,
+      else: nil
   end
 
   def banner_url(%{path: "http" <> _ = url} = _media, _opts) do
-    if Files.has_extension?(url, @image_exts), do: url, else: nil
+    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
+      do: url,
+      else: nil
   end
 
   def banner_url(%{image: %{id: _} = media}, opts),

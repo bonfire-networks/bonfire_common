@@ -159,7 +159,12 @@ defmodule Bonfire.Common.Utils do
       iex> Bonfire.Common.Utils.current_user(%{current_user_id: "5EVSER1S0STENS1B1YHVMAN01D"})
       nil
   """
-  def current_user(current_user_or_socket_or_opts, recursing \\ false) do
+  def current_user(current_user_or_socket_or_opts, _recursing \\ false) do
+    # if !recursing,
+    #   do:
+    #     debug(Types.typeof(current_user_or_socket_or_opts), "No current_user found in",
+    #       trace_skip: 1
+    #     )
     case current_user_or_socket_or_opts do
       {:ok, ret} = _socket ->
         current_user(ret)
@@ -237,15 +242,7 @@ defmodule Bonfire.Common.Utils do
         # end
         nil
     end ||
-      (
-        if !recursing,
-          do:
-            debug(Types.typeof(current_user_or_socket_or_opts), "No current_user found in",
-              trace_skip: 1
-            )
-
-        nil
-      )
+      nil
   end
 
   @doc """
@@ -289,6 +286,12 @@ defmodule Bonfire.Common.Utils do
       nil
   """
   def current_user_id(current_user_or_socket_or_opts, recursing \\ false) do
+    # if !recursing,
+    #   do:
+    #     debug(
+    #       Types.typeof(current_user_or_socket_or_opts),
+    #       "No current_user_id or current_user found in"
+    #     )
     case current_user_or_socket_or_opts do
       %{current_user_id: nil} ->
         nil
@@ -337,16 +340,7 @@ defmodule Bonfire.Common.Utils do
             current_user(current_user_or_socket_or_opts, :skip)
             |> Types.uid()
     end ||
-      (
-        if !recursing,
-          do:
-            debug(
-              Types.typeof(current_user_or_socket_or_opts),
-              "No current_user_id or current_user found in"
-            )
-
-        nil
-      )
+      nil
   end
 
   @doc """
@@ -379,7 +373,9 @@ defmodule Bonfire.Common.Utils do
     current_account_id = current_account_id(current_user)
 
     if not is_nil(current_user) and not is_nil(current_account_id) and
-         Bonfire.Me.Accounts.login_valid?(current_account_id, password),
+         maybe_apply(Bonfire.Me.Accounts, :login_valid?, [current_account_id, password],
+           fallback_return: false
+         ),
        do: current_user,
        else: fail_auth(:invalid_credentials)
   end
@@ -399,7 +395,9 @@ defmodule Bonfire.Common.Utils do
     current_account_id = Enums.id(current_account)
 
     if not is_nil(current_account_id) and
-         Bonfire.Me.Accounts.login_valid?(current_account_id, password),
+         maybe_apply(Bonfire.Me.Accounts, :login_valid?, [current_account_id, password],
+           fallback_return: false
+         ),
        do: current_account,
        else: fail_auth(:invalid_credentials)
   end
@@ -431,6 +429,11 @@ defmodule Bonfire.Common.Utils do
 
   """
   def current_account(current_account_or_socket_or_opts, recursing \\ false) do
+    # if !recursing,
+    #   do:
+    #     debug(Types.typeof(current_account_or_socket_or_opts), "No current_account found in",
+    #       trace_skip: 1
+    #     )
     case current_account_or_socket_or_opts do
       %{current_account: %{id: _} = account} = _options ->
         account
@@ -473,6 +476,11 @@ defmodule Bonfire.Common.Utils do
         nil
 
       other ->
+        # debug(
+        #   Types.typeof(current_account_or_socket_or_opts),
+        #   "No current_account found, will fallback to looking for a current account_id",
+        #   trace_skip: if(recursing, do: 2, else: 1)
+        # )
         case current_user(other, true) do
           nil ->
             nil
@@ -497,25 +505,9 @@ defmodule Bonfire.Common.Utils do
                 nil
             end
         end ||
-          (
-            debug(
-              Types.typeof(current_account_or_socket_or_opts),
-              "No current_account found, will fallback to looking for a current account_id",
-              trace_skip: if(recursing, do: 2, else: 1)
-            )
-
-            current_account_id(other, :skip)
-          )
+          current_account_id(other, :skip)
     end ||
-      (
-        if !recursing,
-          do:
-            debug(Types.typeof(current_account_or_socket_or_opts), "No current_account found in",
-              trace_skip: 1
-            )
-
-        nil
-      )
+      nil
   end
 
   @doc """
@@ -538,6 +530,13 @@ defmodule Bonfire.Common.Utils do
       "2CC0VNTSARE1S01AT10NGR0VPS"
   """
   def current_account_id(current_account_or_socket_or_opts, recursing \\ false) do
+    # if !recursing,
+    #   do:
+    #     debug(
+    #       Types.typeof(current_account_or_socket_or_opts),
+    #       "No current_account_id or current_account found in",
+    #       trace_skip: 1
+    #     )
     case current_account_or_socket_or_opts do
       %{current_account_id: id} = _options ->
         Types.uid(id)
@@ -587,17 +586,7 @@ defmodule Bonfire.Common.Utils do
             current_account(current_account_or_socket_or_opts)
             |> Types.uid()
     end ||
-      (
-        if !recursing,
-          do:
-            debug(
-              Types.typeof(current_account_or_socket_or_opts),
-              "No current_account_id or current_account found in",
-              trace_skip: 1
-            )
-
-        nil
-      )
+      nil
   end
 
   @doc """

@@ -157,7 +157,7 @@ defmodule Bonfire.Common.Telemetry do
   end
 
   def handle_event(event, _measurements, _metadata, _config) do
-    Logger.warn("Telemetry: unhandled event #{inspect(event)}")
+    Logger.warning("Telemetry: unhandled event #{inspect(event)}")
     :ok
   end
 end

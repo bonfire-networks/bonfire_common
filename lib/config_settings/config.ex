@@ -13,6 +13,11 @@ defmodule Bonfire.Common.Config do
     app_get_env(:bonfire_common, :otp_app, :bonfire_common)
   end
 
+  @doc "The top-level app's main module (eg. `Bonfire.Application`), or nil if not configured."
+  def app_module do
+    app_get_env(:bonfire_common, :app_module, nil)
+  end
+
   defmodule Error do
     defexception [:message]
   end
@@ -94,7 +99,7 @@ defmodule Bonfire.Common.Config do
   def __get__(keys_tree, default, _otp_app = nil) do
     {otp_app, keys_tree} = keys_tree(keys_tree) |> List.pop_at(0)
 
-    debug(keys_tree, "Get config for app #{otp_app}")
+    # debug(keys_tree, "Get config for app #{otp_app}")
 
     __get__(keys_tree, default, otp_app)
   end
