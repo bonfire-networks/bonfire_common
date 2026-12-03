@@ -264,11 +264,12 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
       test "a read at a variable key is not registered, one at a literal key is" do
         settings_keys = ConfigSettingsRegistry.settings()
 
-        assert Map.has_key?(settings_keys, [:ui, :literal_key_beside_variable])
+        # the registry keeps keys with the otp_app first (`Config.keys_tree/1`), as reads resolve them
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :literal_key_beside_variable]))
 
         # reads keyed by module attributes are registered under their expanded keys
-        assert Map.has_key?(settings_keys, [:attr_keyed_setting, :modularity])
-        assert Map.has_key?(settings_keys, [:ui, :attr_path, :dismissed])
+        assert Map.has_key?(settings_keys, Config.keys_tree([:attr_keyed_setting, :modularity]))
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :attr_path, :dismissed]))
 
         # only those reads are registered for the module, not the one at a variable key
         assert TestVariableKeyModule.__bonfire_config_keys__()
