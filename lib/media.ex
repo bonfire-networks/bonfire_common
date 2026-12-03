@@ -79,7 +79,7 @@ defmodule Bonfire.Common.Media do
 
   def media_url(%{media_type: media_type, path: url} = _media)
       when media_type in @external and is_binary(url) do
-    if String.contains?(url || "", "://") do
+    if String.contains?(url, "://") do
       url
     else
       "http://#{url}"
