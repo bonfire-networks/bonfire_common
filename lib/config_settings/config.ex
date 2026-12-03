@@ -73,6 +73,17 @@ defmodule Bonfire.Common.Config do
     __MODULE__
   )
 
+  @doc """
+  Declares a setting where it is read with `get/3`: the declaration first, then exactly `get/3`'s arguments, and the call reads the value exactly as `get/3` does. For a setting read from the app config (eg. an instance setting shown to guests), declared as `Bonfire.Common.Settings.declare_and_get/4` explains; a declared key is a setting whatever macro reads it.
+  """
+  Bonfire.Common.ConfigSettingsRegistration.def_declared_macro(
+    :declare_and_get,
+    :__get__,
+    :config,
+    {:keys, :default, :app},
+    __MODULE__
+  )
+
   def __get__(key_or_keys, default \\ nil, opts_or_otp_app \\ nil)
 
   # if no extension is specified, use the top-level Bonfire app, or infer from keys

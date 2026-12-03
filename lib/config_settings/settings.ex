@@ -31,6 +31,7 @@ defmodule Bonfire.Common.Settings do
   alias Bonfire.Common.Extend
   alias Bonfire.Common.ConfigSettingsRegistry
   alias Bonfire.Common.Secret
+  alias Bonfire.Common.Settings.ValueType
   use Bonfire.Common.Config
 
   # Disabled: load hooks are declared by modules implementing `Bonfire.Common.SettingsHookModule` now, not accumulated here at compile time (this module cannot name the extensions that own the settings).
@@ -96,6 +97,54 @@ defmodule Bonfire.Common.Settings do
     {:keys, :default, :opts},
     __MODULE__
   )
+
+  @doc """
+  Declares a setting where it is read: the first argument is the declaration, then exactly `get/3`'s arguments, and the call reads the value exactly as `get/3` does (the declaration exists only at compile time, in `Bonfire.Common.ConfigSettingsRegistry`).
+
+      Settings.declare_and_get(
+        [category: :appearance, name: l("Accent"), scopes: [:user, :instance],
+         type: {:enum, ~w(blue ember moss plum ink)}],
+        [:ui, :theme, :accent], nil, context
+      )
+
+  One read site per key declares it; the other reads stay `get/3`. The declaration is metadata (`name:`, `description:`, `category:`, `group:`, `keywords:`) plus two rules that `set/2`, `put/3` and `put_raw/3` apply to every write of the key:
+
+    * `type:` - the value type, which a write is cast to and checked against (see `Bonfire.Common.Settings.ValueType`), with `min:` and `max:` where the type takes them. A literal type that isn't one is a compile error. Not to be confused with the read option `type: :secret`, which stays an option of the read.
+    * `scopes:` - the scopes the key may be stored at (eg. `[:instance]`, or `[:user, :instance]` for a member setting whose instance value is the default); a write at another scope is refused. `:user` also allows the account scope.
+
+  A write that breaks either rule is refused whole, with an `{:error, message}` naming each key. The module must `use Bonfire.Common.Settings`, or this is a compile error.
+  """
+  Bonfire.Common.ConfigSettingsRegistration.def_declared_macro(
+    :declare_and_get,
+    :__get__,
+    :settings,
+    {:keys, :default, :opts},
+    __MODULE__
+  )
+
+  @doc """
+  Declares a setting that has no static read site (keys built at runtime), with the same declaration as `declare_and_get/4`. Call it in the module body. A `:*` segment stands for any one segment, so one declaration covers eg. every homepage widget: `declare_key([Bonfire.UI.Social.HomeLive, :include, :*], type: :boolean, scopes: [:user, :instance])`. A `:*` can't be the first segment (the first one decides the OTP app). A key declared exactly wins over a wildcard.
+  """
+  defmacro declare_key(keys, declaration) do
+    Bonfire.Common.ConfigSettingsRegistration.register_declaration_only(
+      :settings,
+      keys,
+      declaration,
+      __CALLER__
+    )
+  end
+
+  @doc """
+  Declares a settings category, the placement that declarations name with `category:`: `declare_settings_category(:branding, name: l("Branding"), description: l("..."))`. Call it in the module body. A category that declarations name but nobody declares gets a label made from its name (see `Bonfire.Common.ConfigSettingsRegistry.category/1`).
+  """
+  defmacro declare_settings_category(slug, declaration) do
+    Bonfire.Common.ConfigSettingsRegistration.register_declaration_only(
+      :category,
+      [slug],
+      declaration,
+      __CALLER__
+    )
+  end
 
   def __get__(key, default \\ nil, opts \\ [])
 
@@ -740,12 +789,7 @@ defmodule Bonfire.Common.Settings do
     # |> debug("Putting settings for")
     Enums.map_put_in(keys, drop_data_type_markers(value))
     |> debug("map_put_in")
-    |> input_to_atoms(
-      discard_unknown_keys: true,
-      values: true,
-      values_to_integers: true,
-      also_discard_unknown_nested_keys: false
-    )
+    |> input_to_atoms_keeping_declared()
     |> debug("send to hooks")
     # |> maybe_to_keyword_list(true)
     # |> debug("maybe_to_keyword_list")
@@ -765,10 +809,14 @@ defmodule Bonfire.Common.Settings do
 
   # `replace: true` (see `put/3`): the old value at that key goes first, so the new one replaces it whatever its shape
   defp drop_replaced(existing_data, opts) do
-    case opts[:replace_key] do
-      keys when is_list(keys) -> drop_at(existing_data, [opts[:otp_app] | keys])
-      _ -> existing_data
-    end
+    existing_data =
+      case opts[:replace_key] do
+        keys when is_list(keys) -> drop_at(existing_data, [opts[:otp_app] | keys])
+        _ -> existing_data
+      end
+
+    # declared keys whose type replaces rather than merges (a list), otp_app first (`check_declared/2`)
+    Enum.reduce(opts[:replace_keys] || [], existing_data, &drop_at(&2, &1))
   end
 
   # removes the value at `keys`, walking only maps and keyword lists: where the path doesn't go on (a missing key, a string, another list), the data is left as it is and the merge overwrites it
@@ -873,12 +921,7 @@ defmodule Bonfire.Common.Settings do
   def set(attrs, opts) when is_map(attrs) do
     attrs
     |> drop_data_type_markers()
-    |> input_to_atoms(
-      discard_unknown_keys: true,
-      values: true,
-      values_to_integers: true,
-      also_discard_unknown_nested_keys: false
-    )
+    |> input_to_atoms_keeping_declared()
     |> debug("send to hooks")
     |> set_with_hooks(to_options(opts))
   end
@@ -938,15 +981,181 @@ defmodule Bonfire.Common.Settings do
   end
 
   # The write hooks of `Bonfire.Common.SettingsHookModule` follow every write at instance scope, whichever clause below handled it (a write can carry keys of several), so they run here, once, after it.
+  #
+  # Every write (`put`, `put_raw`, `set`, `delete`, the settings forms) comes through here, so this is where declared keys are cast and checked and secrets encrypted: before any write hook below runs its side effects, so that a refused write changes nothing. The write hooks see the values cast but not encrypted, as before.
   defp set_with_hooks(attrs, opts) do
-    result = do_set_with_hooks(attrs, opts)
+    with {:ok, attrs, replace_keys} <- check_declared(attrs, opts),
+         {:ok, encrypted} <- encrypt_secrets(attrs) do
+      # nothing else sets `:replace_keys`
+      opts = if replace_keys != [], do: Keyword.put(opts, :replace_keys, replace_keys), else: opts
 
-    with {:ok, _} <- result,
-         :instance <- maybe_to_atom(opts[:scope] || e(attrs, :scope, nil)) do
-      Bonfire.Common.SettingsHookModule.apply_set_hooks(attrs)
+      result = do_set_with_hooks(encrypted, opts)
+
+      with {:ok, _} <- result,
+           :instance <- maybe_to_atom(opts[:scope] || e(attrs, :scope, nil)) do
+        Bonfire.Common.SettingsHookModule.apply_set_hooks(attrs)
+      end
+
+      result
     end
+  end
 
-    result
+  # Walks the settings of a write (a map, with maps or keyword lists nested in it, as `set/2` and `put_raw/3` keep them), and for each path that `match` finds something for (given the path with the otp_app first, see `key_prefix/1`), replaces its value with `step`'s. `step.(found, value, path_as_written, keys, acc)` returns `{:ok, value, acc}`, `{:drop, acc}` to leave the key out, or an error that stops the walk. The other values, and top-level entries that aren't settings (`:scope`), are kept as they are. Returns `{:ok, tree, acc}` or the error.
+  defp walk_settings(%{} = attrs, acc, match, step) when not is_struct(attrs) do
+    walk_entries(attrs, acc, fn
+      key, value, acc when is_atom(key) and key not in [nil, :scope] ->
+        walk_node(value, [key], key_prefix(key), acc, match, step)
+
+      _key, value, acc ->
+        {:ok, value, acc}
+    end)
+  end
+
+  defp walk_settings(attrs, acc, _match, _step), do: {:ok, attrs, acc}
+
+  defp walk_node(value, path, prefix, acc, match, step) do
+    keys = prefix ++ path
+
+    if found = match.(keys) do
+      step.(found, value, path, keys, acc)
+    else
+      if settings_tree?(value),
+        do:
+          walk_entries(value, acc, fn key, sub, acc ->
+            walk_node(sub, path ++ [key], prefix, acc, match, step)
+          end),
+        else: {:ok, value, acc}
+    end
+  end
+
+  defp settings_tree?(%{} = map), do: not is_struct(map)
+  defp settings_tree?([_ | _] = list), do: Keyword.keyword?(list)
+  defp settings_tree?(_), do: false
+
+  # a map stays a map and a keyword list a keyword list
+  defp walk_entries(tree, acc, step) do
+    tree
+    |> Enum.reduce_while({:ok, [], acc}, fn {key, value}, {:ok, entries, acc} ->
+      case step.(key, value, acc) do
+        {:ok, value, acc} -> {:cont, {:ok, [{key, value} | entries], acc}}
+        {:drop, acc} -> {:cont, {:ok, entries, acc}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, entries, acc} when is_map(tree) -> {:ok, Map.new(entries), acc}
+      {:ok, entries, acc} -> {:ok, Enum.reverse(entries), acc}
+      error -> error
+    end
+  end
+
+  # `set/2` and `put/3` turn the keys of the client's input into atoms (those that exist) and its values into booleans, integers and atoms. The value of a declared key is kept as it came instead, since its declared type casts it (`check_declared/2`): "007" stays a text where the type says so, and an enum value stays as declared.
+  defp input_to_atoms_keeping_declared(data) do
+    atom_opts = [
+      discard_unknown_keys: true,
+      values: true,
+      values_to_integers: true,
+      also_discard_unknown_nested_keys: false
+    ]
+
+    converted = input_to_atoms(data, atom_opts)
+
+    if is_map(converted) and ConfigSettingsRegistry.any_declared?() do
+      # the same keys, with the values as they came
+      raw = input_to_atoms(data, Keyword.merge(atom_opts, values: false, values_to_integers: false))
+
+      {:ok, kept, _} =
+        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn _, _, path, _, acc ->
+          {:ok, raw_at(raw, path), acc}
+        end)
+
+      kept
+    else
+      converted
+    end
+  end
+
+  defp raw_at(raw, path), do: Enum.reduce(path, raw, &if(is_map(&2), do: Map.get(&2, &1)))
+
+  # what `Config.keys_tree/1` puts before a key path that starts with `key` (the otp_app, if `key` is not one), so that a path as written is matched with the registry's keys (otp_app first)
+  defp key_prefix(key) when is_atom(key) do
+    case Config.keys_tree([key]) do
+      [app, ^key] -> [app]
+      _ -> []
+    end
+  rescue
+    _ -> []
+  end
+
+  # Casts the value of each declared key in the write to its declared `type:`, and checks the scope it's written at against its `scopes:` (see `declare_and_get/4`). One refused value refuses the whole write, with a message naming each refused key. Also returns the keys whose type replaces what is stored rather than merging into it (a list), for `do_upsert/4`.
+  defp check_declared(%{} = attrs, opts) do
+    if ConfigSettingsRegistry.any_declared?() do
+      kind = scope_kind(attrs, opts)
+
+      {:ok, checked, {errors, replace_keys}} =
+        walk_settings(attrs, {[], []}, &ConfigSettingsRegistry.declaration/1, fn
+          declaration, value, _path, keys, {errors, replace} ->
+            {value, new_errors, new_replace} = check_value(declaration, value, keys, kind)
+            {:ok, value, {new_errors ++ errors, new_replace ++ replace}}
+        end)
+
+      case errors do
+        [] ->
+          {:ok, checked, replace_keys}
+
+        _ ->
+          {:error,
+           errors
+           |> Enum.reverse()
+           |> Enum.map_join("; ", fn {keys, declaration, reason} ->
+             "#{ConfigSettingsRegistry.localise(declaration)[:name] || inspect(keys)}: #{reason}"
+           end)}
+      end
+    else
+      {:ok, attrs, []}
+    end
+  end
+
+  defp check_declared(attrs, _opts), do: {:ok, attrs, []}
+
+  # `scopes:` is a list: `scope:` or a single atom is a compile error where written literally, and a registry warning (`:invalid_declaration`) where only evaluation shows it
+  defp check_value(declaration, value, keys, kind) do
+    scopes = declaration[:scopes]
+    type = declaration[:type]
+
+    cond do
+      # a removal is never refused
+      is_nil(value) ->
+        {value, [], []}
+
+      is_list(scopes) and not scope_allowed?(scopes, kind) ->
+        {value, [{keys, declaration, l("can't be set here")}], []}
+
+      is_nil(type) ->
+        {value, [], []}
+
+      true ->
+        case ValueType.cast(type, value, declaration) do
+          {:ok, cast} ->
+            {cast, [], if(ValueType.replaces?(type), do: [keys], else: [])}
+
+          {:error, reason} ->
+            {value, [{keys, declaration, reason}], []}
+        end
+    end
+  end
+
+  # `nil` when the write has no scope to decide (no user nor account): `check_scope/2` refuses it anyway. An account is the owner of its users, so a setting declared for `:user` may be set for the account too.
+  defp scope_allowed?(_scopes, nil), do: true
+  defp scope_allowed?(scopes, :account), do: :account in scopes or :user in scopes
+  defp scope_allowed?(scopes, kind), do: kind in scopes
+
+  # which kind of scope a write goes to, as `check_scope/2` decides it (`resolve_scope/2`), without its permission checks, which run after
+  defp scope_kind(attrs, opts) do
+    case resolve_scope(e(attrs, :scope, nil) || e(opts, :scope, nil), opts) do
+      {kind, _target, _own?} -> kind
+      _ -> nil
+    end
   end
 
   # TODO: find a better, more pluggable way to add hooks to settings
@@ -1114,13 +1323,11 @@ defmodule Bonfire.Common.Settings do
 
   defp maybe_reset_caches(_), do: :skip
 
+  # the values come here checked and with secrets encrypted (`set_with_hooks/2`)
   defp do_set(attrs, opts) when is_map(attrs) do
-    # the one place every write goes through (`put`, `set`, `delete`, the settings forms), so a key declared `type: :secret` is encrypted whatever wrote it
-    with {:ok, attrs} <- encrypt_secrets(attrs) do
-      attrs
-      |> maybe_to_keyword_list(true)
-      |> do_set(opts)
-    end
+    attrs
+    |> maybe_to_keyword_list(true)
+    |> do_set(opts)
   end
 
   defp do_set(settings, opts) when is_list(settings) do
@@ -1137,28 +1344,41 @@ defmodule Bonfire.Common.Settings do
     end
   end
 
-  # Encrypts the value of each key declared secret (`get(keys, default, type: :secret)`, known from the registry, which is built on first use if it is not yet) with the vault, base64 in the JSON. A blank value is dropped, so a form's empty secret field keeps what is stored; `nil` is left alone, as that is how a key is removed. Keys are matched as written, with the otp_app first.
+  # Encrypts the value of each key declared secret (`get(keys, default, type: :secret)` at any read site, known from the registry, which is built on first use if it is not yet) with the vault, base64 in the JSON. A blank value is dropped, so a form's empty secret field keeps what is stored; `nil` is left alone, as that is how a key is removed. Keys are matched as the registry has them, otp_app first, however the write spells them (`walk_settings/4`).
   defp encrypt_secrets(attrs) do
-    ConfigSettingsRegistry.secrets()
-    |> Map.keys()
-    |> Enum.reduce_while({:ok, attrs}, fn path, {:ok, attrs} ->
-      with {:ok, value} when not is_nil(value) <- secret_fetch(attrs, path),
-           plain when is_binary(plain) <- secret_plain(value) do
-        if plain == "" do
-          {:cont, {:ok, secret_drop(attrs, path)}}
-        else
-          case Secret.encrypt(plain) do
-            {:ok, encrypted} ->
-              {:cont, {:ok, secret_put(attrs, path, encrypted)}}
+    case ConfigSettingsRegistry.secrets() do
+      secrets when map_size(secrets) == 0 ->
+        {:ok, attrs}
 
-            {:error, _} ->
-              {:halt, {:error, l("A secret cannot be stored: there is no encryption key.")}}
-          end
+      secrets ->
+        with {:ok, encrypted, _} <-
+               walk_settings(attrs, nil, &Map.has_key?(secrets, &1), fn _, value, _, _, acc ->
+                 case encrypt_secret(value) do
+                   {:ok, value} -> {:ok, value, acc}
+                   :drop -> {:drop, acc}
+                   error -> error
+                 end
+               end),
+             do: {:ok, encrypted}
+    end
+  end
+
+  defp encrypt_secret(nil), do: {:ok, nil}
+
+  defp encrypt_secret(value) do
+    case secret_plain(value) do
+      "" ->
+        :drop
+
+      plain when is_binary(plain) ->
+        case Secret.encrypt(plain) do
+          {:ok, encrypted} -> {:ok, encrypted}
+          {:error, _} -> {:error, l("A secret cannot be stored: there is no encryption key.")}
         end
-      else
-        _ -> {:cont, {:ok, attrs}}
-      end
-    end)
+
+      _ ->
+        {:ok, value}
+    end
   end
 
   # a number-like value was converted to an integer on its way in
@@ -1168,25 +1388,6 @@ defmodule Bonfire.Common.Settings do
   # a text that is the name of an atom that exists (`"stored"`) was converted to it on its way in
   defp secret_plain(value) when is_atom(value) and not is_nil(value), do: Atom.to_string(value)
   defp secret_plain(_), do: nil
-
-  defp secret_fetch(map, []), do: {:ok, map}
-
-  defp secret_fetch(%{} = map, [key | rest]) when not is_struct(map) do
-    case Map.fetch(map, key) do
-      {:ok, value} -> secret_fetch(value, rest)
-      :error -> :error
-    end
-  end
-
-  defp secret_fetch(_other, _path), do: :error
-
-  defp secret_put(map, [key], value), do: Map.put(map, key, value)
-
-  defp secret_put(map, [key | rest], value),
-    do: Map.update!(map, key, &secret_put(&1, rest, value))
-
-  defp secret_drop(map, [key]), do: Map.delete(map, key)
-  defp secret_drop(map, [key | rest]), do: Map.update!(map, key, &secret_drop(&1, rest))
 
   @doc """
   Whether the account of `context` (an account, a user, a socket or assigns) may configure the instance: `can?(account, :configure, :instance)`, the check instance-scope settings are written with (`check_scope/2`), and the one for pages and actions that change the whole instance.
@@ -1214,17 +1415,13 @@ defmodule Bonfire.Common.Settings do
   end
 
   def check_scope(scope \\ nil, opts) do
-    current_user = current_user(opts)
-    current_account = current_account(opts)
-
-    case maybe_to_atom(scope || e(opts, :scope, nil))
-         |> debug("scope specified to set") do
-      :instance ->
+    case resolve_scope(scope || e(opts, :scope, nil), opts) do
+      {:instance, _, _} ->
         # FIXME: do we need to associate each setting key to a verb? (eg. :describe)
         # asked only for the instance scope, as an admin action: an account whose admin flag isn't loaded is an error in tests rather than a refusal, so it isn't preloaded here
         is_admin_or_skip =
           e(opts, :skip_boundary_check, nil) ||
-            can_configure_instance?(current_account, preload_admin: false)
+            can_configure_instance?(current_account(opts), preload_admin: false)
 
         if is_admin_or_skip == true,
           do: {:instance, instance_scope()},
@@ -1234,50 +1431,76 @@ defmodule Bonfire.Common.Settings do
                l("to change instance settings.") <> " " <> l("Please contact an admin.")}
             )
 
-      :account ->
-        {:current_account, current_account}
+      {:account, account, true} ->
+        {:current_account, account}
 
-      :user ->
-        {:current_user, current_user}
+      {:account, account, false} ->
+        authorize_object_scope(account, {:current_account, account}, opts)
 
-      %schema{} = scope when schema == Bonfire.Data.Identity.Account ->
-        if id(scope) == id(current_account),
-          do: {:current_account, scope},
-          else: authorize_object_scope(scope, {:current_account, scope}, opts)
+      {:user, user, true} ->
+        {:current_user, user}
 
-      %schema{} = scope when schema == Bonfire.Data.Identity.User ->
-        if id(scope) == id(current_user),
-          do: {:current_user, scope},
-          else: authorize_object_scope(scope, {:current_user, scope}, opts)
+      {:user, user, false} ->
+        authorize_object_scope(user, {:current_user, user}, opts)
 
-      %_{} = object ->
+      {:object, object, _} ->
         authorize_object_scope(object, object, opts)
 
       # a plain map can only come from the client, never a valid scope
-      object when is_map(object) ->
+      :invalid ->
         fail({:unauthorized, l("to change these settings.")})
+
+      nil ->
+        nil
+    end
+    |> debug("computed scope to set")
+  end
+
+  # What a write's scope (an atom or its text, an account, user or other object, or an id) names, before any permission check: `{kind, target, own?}` (`own?` when it's the current user's or account's own), `:invalid`, or `nil` when there's nothing to write for (no scope, no user, no account). Shared by `check_scope/2` and `scope_kind/2`, so the checks on declared keys go by the same scope as the write.
+  defp resolve_scope(scope, opts) do
+    current_user = current_user(opts)
+    current_account = current_account(opts)
+
+    case maybe_to_atom(scope) |> debug("scope specified to set") do
+      :instance ->
+        {:instance, nil, false}
+
+      :account ->
+        {:account, current_account, true}
+
+      :user ->
+        {:user, current_user, true}
+
+      %schema{} = account when schema == Bonfire.Data.Identity.Account ->
+        {:account, account, id(account) == id(current_account)}
+
+      %schema{} = user when schema == Bonfire.Data.Identity.User ->
+        {:user, user, id(user) == id(current_user)}
+
+      %_{} = object ->
+        {:object, object, false}
+
+      object when is_map(object) ->
+        :invalid
 
       id when is_binary(id) ->
         cond do
           not Types.is_uid?(id) -> default_scope(current_user, current_account)
-          id == id(current_user) -> {:current_user, current_user}
-          id == id(current_account) -> {:current_account, current_account}
-          true -> authorize_object_scope(id, id, opts)
+          id == id(current_user) -> {:user, current_user, true}
+          id == id(current_account) -> {:account, current_account, true}
+          true -> {:object, id, false}
         end
 
       _ ->
         default_scope(current_user, current_account)
     end
-    |> debug("computed scope to set")
   end
 
   defp default_scope(current_user, current_account) do
-    if current_user do
-      {:current_user, current_user}
-    else
-      if current_account do
-        {:current_account, current_account}
-      end
+    cond do
+      current_user -> {:user, current_user, true}
+      current_account -> {:account, current_account, true}
+      true -> nil
     end
   end
 

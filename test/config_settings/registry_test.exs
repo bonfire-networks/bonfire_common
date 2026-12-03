@@ -1,6 +1,7 @@
 if Code.ensure_loaded?(Bonfire.UI.Common) do
   defmodule Bonfire.Common.ConfigSettingsRegistryTest do
-    use ExUnit.Case, async: true
+    # not async: `setup_all` swaps the global registry for one built from these modules, which any other test writing settings at the same time would read
+    use ExUnit.Case, async: false
 
     # bucket this into the backend CI leg: bare `ExUnit.Case` skips the tag that `Bonfire.Common.DataCase` applies, so without it this also runs in the federation job catch-all
     @moduletag :backend
@@ -8,6 +9,7 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
     use Bonfire.Common.Utils
 
     alias Bonfire.Common.ConfigSettingsRegistry
+    alias Bonfire.Common.Config
 
     # Define test modules using actual registration mechanism
     defmodule TestConfigModule do
@@ -165,11 +167,12 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
           |> debug("keys")
 
         assert is_map(config_keys)
+        # keys are normalised as reads resolve them, otp_app first
         assert Map.has_key?(config_keys, [:bonfire_common, :max_user_images_file_size])
-        assert Map.has_key?(config_keys, [:instance, :allowed_post_formats])
-        assert Map.has_key?(config_keys, [TestConfigModule, :can_reboost_after])
-        assert Map.has_key?(config_keys, :untangle)
-        assert Map.has_key?(config_keys, :thread_default_max_depth)
+        assert Map.has_key?(config_keys, Config.keys_tree([:instance, :allowed_post_formats]))
+        assert Map.has_key?(config_keys, Config.keys_tree([TestConfigModule, :can_reboost_after]))
+        assert Map.has_key?(config_keys, Config.keys_tree(:untangle))
+        assert Map.has_key?(config_keys, Config.keys_tree(:thread_default_max_depth))
       end
 
       @tag :todo
@@ -187,7 +190,7 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
           ConfigSettingsRegistry.config()
           |> debug("keys")
 
-        assert verbs_data = config_keys[:untangle]
+        assert verbs_data = config_keys[Config.keys_tree(:untangle)]
 
         assert length(verbs_data.locations) == 2
 
@@ -238,8 +241,8 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
 
         assert is_map(settings_keys)
         # assert Map.has_key?(settings_keys, [Bonfire.UI.Common.LogoLive, :only_logo])
-        assert Map.has_key?(settings_keys, [:ui, :date_time_format])
-        assert Map.has_key?(settings_keys, [:ui, :theme, :instance_theme])
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :date_time_format]))
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :theme, :instance_theme]))
       end
 
       test "settings keys contain the right metadata" do
@@ -247,7 +250,7 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
           ConfigSettingsRegistry.settings()
           |> debug("keys")
 
-        assert date_format = settings_keys[[:ui, :date_time_format]]
+        assert date_format = settings_keys[Config.keys_tree([:ui, :date_time_format])]
 
         # Check default is evaluated
         assert date_format.default == :relative

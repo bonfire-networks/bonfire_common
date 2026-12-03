@@ -733,6 +733,8 @@ defmodule Bonfire.Common.Localise.Gettext.Helpers do
   the default locale (so the value is effectively the untranslated msgid), and they must be
   re-translated per-request at the point of display — which is what this does.
 
+  A list of strings under one of those keys (eg. a setting's search `keywords:`) has each string translated.
+
   Selection is by key name (a fixed default set, overridable via the `keys` arg), which is a
   deliberate convention: it keeps call sites terse, but a binary stored under e.g. a non-display
   `:name` key *would* be sent through gettext. When a structure mixes display and identifier values
@@ -761,6 +763,14 @@ defmodule Bonfire.Common.Localise.Gettext.Helpers do
 
   defp localise_tree_value(key, value, module, keys, context) when is_binary(value) do
     if key in keys, do: localise_dynamic(value, module, context), else: value
+  end
+
+  # a list of display strings under a display key (eg. a setting's search `keywords:`)
+  defp localise_tree_value(key, [text | _] = list, module, keys, context)
+       when is_binary(text) do
+    if key in keys and Enum.all?(list, &is_binary/1),
+      do: Enum.map(list, &localise_dynamic(&1, module, context)),
+      else: localise_tree(list, module, keys, context)
   end
 
   defp localise_tree_value(_key, value, module, keys, context),

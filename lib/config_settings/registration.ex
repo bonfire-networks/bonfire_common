@@ -79,6 +79,111 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   end
 
   @doc """
+  Registers, at compile time, a read site that also declares the setting: as `register_key/6`, plus the declaration (a keyword list of metadata such as `name:`, `category:`, `type:` and `scopes:`), kept as AST so that `l()` strings are translated when they are read, not when they are registered. Returns code to put before the read (`nil` when there's none, see `register_or_quote/2`).
+
+  Unlike a bare read, a declaration that cannot be registered is a compile error: a module that only `require`s `Bonfire.Common.Config` or `Bonfire.Common.Settings` has no `@bonfire_config_keys` to collect it, and a lost declaration would leave its key's writes unchecked.
+  """
+  def register_declaration(type, keys_order, declaration, a, b, c, caller) do
+    ensure_valid_declaration!(declaration, caller)
+
+    create_registration_map(keys_order, a, b, c)
+    |> Map.merge(%{type: type, declaration: declaration})
+    |> register_or_quote(caller)
+  end
+
+  @doc """
+  Registers a declaration with no read site (see `Bonfire.Common.Settings.declare_key/2`), or a settings category (`type: :category`, see `Bonfire.Common.Settings.declare_settings_category/2`). Returns the code to put in the module body (see `register_or_quote/2`).
+  """
+  def register_declaration_only(type, keys, declaration, caller) do
+    if type != :category, do: ensure_valid_declaration!(declaration, caller)
+
+    register_or_quote(
+      %{type: type, keys: keys, declaration: declaration, read_site: false},
+      caller
+    )
+  end
+
+  # `scopes:` is a list, and `scope:` (plan v2's single scope) is not a declaration key: either would read as "scoped" while `Settings` checks no scope. A `type:` written as a literal must be a value type (`Bonfire.Common.Settings.ValueType.known?/1`): a widget name (`:toggle`, `:select`) or a typo would leave the key's writes unchecked while looking checked. A type the compiler can't see (a variable, a call) is checked when the registry is built (an `:unknown_type` warning).
+  defp ensure_valid_declaration!(declaration, caller) when is_list(declaration) do
+    if Keyword.has_key?(declaration, :scope) do
+      raise CompileError,
+        file: caller.file,
+        line: caller.line,
+        description: "a settings declaration takes `scopes:` (a list, eg. `scopes: [:instance]`), not `scope:`"
+    end
+
+    case Keyword.fetch(declaration, :scopes) do
+      {:ok, scopes} when is_atom(scopes) and not is_nil(scopes) ->
+        raise CompileError,
+          file: caller.file,
+          line: caller.line,
+          description: "`scopes:` is a list, eg. `scopes: [#{inspect(scopes)}]`"
+
+      _ ->
+        :ok
+    end
+
+    with {:ok, type} <- Keyword.fetch(declaration, :type),
+         false <- literal_type_known?(type) do
+      raise CompileError,
+        file: caller.file,
+        line: caller.line,
+        description:
+          "#{Macro.to_string(type)} is not a settings value type (see Bonfire.Common.Settings.ValueType): types are semantic, not widget names, eg. :boolean rather than :toggle"
+    end
+
+    :ok
+  end
+
+  defp ensure_valid_declaration!(_declaration, _caller), do: :ok
+
+  defp literal_type_known?(type) when is_atom(type),
+    do: Bonfire.Common.Settings.ValueType.known?(type)
+
+  # the values are AST here (eg. `~w(...)`), checked when the registry is built
+  defp literal_type_known?({:enum, _values}), do: true
+  defp literal_type_known?({:list, inner}), do: literal_type_known?(inner)
+  defp literal_type_known?(_not_literal), do: :unknown
+
+  @unregistrable "settings declarations need `use Bonfire.Common.Settings` (or `use Bonfire.Common.Config`) in the module, not only `require`, or the declaration is never registered"
+
+  # Inside a function, the module's `@bonfire_config_keys` is set up already (by `use`), so the declaration is registered now, as `register_key/6` does. In the module body it is not yet: the body is expanded before `use`'s setup runs, so there the registration is code that runs in the body, after it.
+  defp register_or_quote(entry, %{function: function} = caller) when not is_nil(function) do
+    if not Module.has_attribute?(caller.module, :bonfire_config_keys) do
+      raise CompileError, file: caller.file, line: caller.line, description: @unregistrable
+    end
+
+    Module.put_attribute(
+      caller.module,
+      :bonfire_config_keys,
+      Map.put(entry, :env, Macro.Env.prune_compile_info(caller))
+    )
+
+    nil
+  end
+
+  defp register_or_quote(entry, caller) do
+    if is_nil(caller.module) do
+      raise CompileError, file: caller.file, line: caller.line, description: @unregistrable
+    end
+
+    quote do
+      if not Module.has_attribute?(__MODULE__, :bonfire_config_keys) do
+        raise CompileError,
+          file: __ENV__.file,
+          line: __ENV__.line,
+          description: unquote(@unregistrable)
+      end
+
+      Module.put_attribute(
+        __MODULE__,
+        :bonfire_config_keys,
+        Map.put(unquote(Macro.escape(entry)), :env, Macro.Env.prune_compile_info(__ENV__))
+      )
+    end
+  end
+
+  @doc """
   Create a macro that registers keys and delegates to implementation.
   """
   defmacro def_registered_macro(macro_name, fn_name, type, keys_order, module) do
@@ -101,6 +206,34 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
 
         # Delegate to implementation
         quote do
+          apply(unquote(mod), unquote(fun), [unquote(a), unquote(b), unquote(c)])
+        end
+      end
+    end
+  end
+
+  @doc """
+  Create a macro that takes a declaration first, then the same arguments as the read macro made by `def_registered_macro/5`: it registers the declaration with the read site, and expands to exactly the same call (the declaration is never passed on at runtime).
+  """
+  defmacro def_declared_macro(macro_name, fn_name, type, keys_order, module) do
+    quote do
+      defmacro unquote(macro_name)(declaration, a, b \\ nil, c \\ nil) do
+        registration =
+          Bonfire.Common.ConfigSettingsRegistration.register_declaration(
+            unquote(type),
+            unquote(keys_order),
+            declaration,
+            a,
+            b,
+            c,
+            __CALLER__
+          )
+
+        mod = unquote(module)
+        fun = unquote(fn_name)
+
+        quote do
+          unquote(registration)
           apply(unquote(mod), unquote(fun), [unquote(a), unquote(b), unquote(c)])
         end
       end

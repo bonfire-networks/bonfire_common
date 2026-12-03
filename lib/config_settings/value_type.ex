@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+defmodule Bonfire.Common.Settings.ValueType do
+  @moduledoc """
+  The value types a setting's declaration can name with `type:` (see `Bonfire.Common.Settings.declare_and_get/4`), and the casting and checking that every write of a declared key goes through.
+
+  `cast/3` takes the value as it arrives (a form sends text, code sends terms) and returns it as it is stored, or why it can't be:
+
+    * `:boolean` - `true`/`false`, or the texts `"true"`, `"on"`, `"1"`, `"yes"` and their opposites (`Bonfire.Common.Types.maybe_to_boolean/1`)
+    * `:integer` - an integer, or a text that is one; `min:` and `max:` bound it
+    * `:string`, `:text` - a text (an atom or a number is turned into its text); `max:` bounds its length
+    * `{:enum, values}` - one of `values`, stored exactly as declared: a string enum stores strings and an atom enum atoms, whichever form the value arrives in
+    * `:atom` - an atom, or a text naming an atom that exists
+    * `{:list, type}` - a list (or a form's `%{"0" => ..., "1" => ...}`) of values of `type`; `max:` bounds its length. A list replaces what is stored rather than merging into it
+    * `:link` - a `%{name: label, url: address}` with a label, going to a safe address (`Bonfire.Common.URIs.safe_link?/1`)
+    * `:map` - a map
+
+  `nil` (how a key is removed) and `""` (how a form unsets a key) always pass.
+
+  Modelled on `Bonfire.Common.InstanceTuning`'s typed knobs (`normalize_typed/2`), which return `nil` for a value they refuse; here the reason comes back instead, so a write can say what was refused.
+  """
+  use Bonfire.Common.Localise
+  alias Bonfire.Common.Types
+
+  @scalar_types [:boolean, :integer, :string, :text, :atom, :link, :map]
+
+  @doc "Whether `type` is a value type this module knows."
+  def known?(type) when type in @scalar_types, do: true
+  def known?({:enum, values}) when is_list(values) and values != [], do: true
+  def known?({:list, type}), do: known?(type)
+  def known?(_), do: false
+
+  @doc "Whether a value of `type` replaces what is stored rather than being merged into it."
+  def replaces?({:list, _}), do: true
+  def replaces?(_), do: false
+
+  @doc """
+  Casts `value` to `type`, checking the `min:` and `max:` of the declaration (`opts`), returning `{:ok, value}` or `{:error, reason}`. An unknown type lets the value through as it is (the registry warns about the declaration).
+  """
+  def cast(type, value, opts \\ [])
+
+  def cast(_type, nil, _opts), do: {:ok, nil}
+  def cast(_type, "", _opts), do: {:ok, ""}
+
+  def cast(:boolean, value, _opts) do
+    case Types.maybe_to_boolean(value) do
+      nil -> {:error, l("must be on or off")}
+      bool -> {:ok, bool}
+    end
+  end
+
+  def cast(:integer, value, opts) when is_integer(value), do: bounded(value, value, opts)
+
+  def cast(:integer, value, opts) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {int, ""} -> bounded(int, int, opts)
+      _ -> {:error, l("must be a whole number")}
+    end
+  end
+
+  def cast(:integer, _value, _opts), do: {:error, l("must be a whole number")}
+
+  def cast(type, value, opts) when type in [:string, :text] do
+    case to_text(value) do
+      text when is_binary(text) ->
+        if max = opts[:max],
+          do:
+            if(String.length(text) > max,
+              do: {:error, l("must be at most %{max} characters", max: max)},
+              else: {:ok, text}
+            ),
+          else: {:ok, text}
+
+      _ ->
+        {:error, l("must be text")}
+    end
+  end
+
+  def cast({:enum, values}, value, _opts) do
+    text = to_text(value)
+
+    case Enum.find(values, &(&1 == value or (is_binary(text) and to_text(&1) == text))) do
+      nil ->
+        {:error, l("must be one of: %{values}", values: Enum.map_join(values, ", ", &to_text/1))}
+
+      declared ->
+        {:ok, declared}
+    end
+  end
+
+  def cast(:atom, value, _opts) when is_atom(value), do: {:ok, value}
+
+  def cast(:atom, value, _opts) when is_binary(value) do
+    case Types.maybe_to_atom!(value) do
+      atom when is_atom(atom) and not is_nil(atom) -> {:ok, atom}
+      _ -> {:error, l("is not a known value")}
+    end
+  end
+
+  def cast(:atom, _value, _opts), do: {:error, l("is not a known value")}
+
+  def cast({:list, type}, %{} = value, opts) when not is_struct(value) do
+    case indexed_list(value) do
+      {:ok, list} -> cast({:list, type}, list, opts)
+      :error -> {:error, l("must be a list")}
+    end
+  end
+
+  def cast({:list, type}, value, opts) when is_list(value) do
+    max = opts[:max]
+
+    if max && length(value) > max do
+      {:error, l("can have at most %{max} items", max: max)}
+    else
+      value
+      |> Enum.reduce_while({:ok, []}, fn item, {:ok, acc} ->
+        case cast(type, item, []) do
+          {:ok, item} -> {:cont, {:ok, [item | acc]}}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+      |> case do
+        {:ok, items} -> {:ok, Enum.reverse(items)}
+        error -> error
+      end
+    end
+  end
+
+  def cast({:list, _type}, _value, _opts), do: {:error, l("must be a list")}
+
+  def cast(:link, %{} = value, _opts) when not is_struct(value) do
+    name = value |> field(:name) |> to_text() |> trim()
+    url = value |> field(:url) |> to_text() |> trim()
+
+    cond do
+      name in [nil, ""] -> {:error, l("every link needs a label")}
+      not Bonfire.Common.URIs.safe_link?(url) -> {:error, l("a link must go to an address starting with http(s):// or to a page here, like /about")}
+      true -> {:ok, %{name: name, url: url}}
+    end
+  end
+
+  def cast(:link, _value, _opts), do: {:error, l("must be a link with a label and an address")}
+
+  def cast(:map, %{} = value, _opts) when not is_struct(value), do: {:ok, value}
+  def cast(:map, _value, _opts), do: {:error, l("must be a map")}
+
+  def cast(_unknown, value, _opts), do: {:ok, value}
+
+  defp bounded(value, number, opts) do
+    cond do
+      is_integer(opts[:min]) and number < opts[:min] ->
+        {:error, l("must be at least %{min}", min: opts[:min])}
+
+      is_integer(opts[:max]) and number > opts[:max] ->
+        {:error, l("must be at most %{max}", max: opts[:max])}
+
+      true ->
+        {:ok, value}
+    end
+  end
+
+  defp to_text(value) when is_binary(value), do: value
+  defp to_text(value) when is_boolean(value) or is_nil(value), do: nil
+  defp to_text(value) when is_atom(value), do: Atom.to_string(value)
+  defp to_text(value) when is_integer(value) or is_float(value), do: to_string(value)
+  defp to_text(_), do: nil
+
+  defp trim(text) when is_binary(text), do: String.trim(text)
+  defp trim(other), do: other
+
+  defp field(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
+
+  # a form sends a list as a map of indexes (`%{"0" => ..., "1" => ...}`, or atoms where the atoms exist)
+  defp indexed_list(map) do
+    map
+    |> Enum.reduce_while({:ok, []}, fn {key, value}, {:ok, acc} ->
+      case Integer.parse(to_string(key)) do
+        {index, ""} -> {:cont, {:ok, [{index, value} | acc]}}
+        _ -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, indexed} -> {:ok, indexed |> Enum.sort_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))}
+      :error -> :error
+    end
+  end
+end

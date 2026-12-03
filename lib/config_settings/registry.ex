@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 defmodule Bonfire.Common.ConfigSettingsRegistry do
   @moduledoc """
-  Registry for configuration and settings keys.
+  Registry for configuration and settings keys: every read site of `Bonfire.Common.Config` and `Bonfire.Common.Settings`, and every declaration (`declare_and_get/4`, `Settings.declare_key/2`, `Settings.declare_settings_category/2`), collected at compile time and put together here, one entry per key.
+
+  Keys are normalised with `Bonfire.Common.Config.keys_tree/1` (otp_app first), as reads and writes resolve them, so `[:ui, :theme, :accent]` and `[:bonfire, :ui, :theme, :accent]` are one entry. A key is a setting (rather than config) when it is declared or read with `Settings.get`, whichever macro reads it elsewhere.
+
+  Built on first use (see `cached_data/1`), and kept in a `:persistent_term`. Declaration strings (`l("...")`) are kept untranslated, and translated when read (`declared/0`, `locate/1`, `categories/0`, `format_registry/0`), so they come back in the reader's language rather than in that of whoever built the registry.
   """
   use GenServer, restart: :transient
   use Untangle
@@ -11,156 +15,267 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   alias Bonfire.Common.Extend
   alias Bonfire.Common.ModuleAnalyzer
+  alias Bonfire.Common.Settings.ValueType
+
+  @localised_keys [:name, :description, :keywords]
+
+  # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category); an undeclared key is listed, not a failure, and so is default drift
+  @strict_warnings [
+    :duplicate_declaration,
+    :declared_and_hidden,
+    :invalid_declaration,
+    :unknown_type,
+    :wildcard_first_segment,
+    :duplicate_category
+  ]
 
   @doc """
   Prepare data structure for the cache.
   """
   def prepare_data_for_cache(modules_to_scan \\ ModuleAnalyzer.app_modules_to_scan()) do
-    # Get compile-time collected keys
-    keys = find_registered_keys(modules_to_scan)
-    # |> debug("registered_keys")
+    {category_entries, key_entries} =
+      find_registered_keys(modules_to_scan)
+      |> Enum.split_with(&(&1[:type] == :category))
 
-    # Pre-evaluate all keys in a single pass
-    evaluated_keys = pre_evaluate_keys(keys)
+    entries =
+      key_entries
+      |> pre_evaluate_keys()
+      |> Enum.group_by(fn {key, _} -> key end, fn {_, entry} -> entry end)
+      |> Map.new(fn {key, entries} -> {key, build_entry(key, entries)} end)
 
-    # Separate settings and config keys
-    settings_evaluated_keys =
-      Enum.filter(evaluated_keys, fn {_eval_key, key_data} ->
-        key_data.type == :settings
-      end)
-
-    # Get a set of all settings key identifiers
-    settings_key_identifiers =
-      settings_evaluated_keys
-      |> Enum.map(fn {eval_key, _} -> eval_key end)
-      |> MapSet.new()
-
-    # Process config keys, excluding any that appear in settings_keys
-    config_evaluated_keys =
-      evaluated_keys
-      |> Enum.filter(fn {eval_key, key_data} ->
-        key_data.type == :config and not MapSet.member?(settings_key_identifiers, eval_key)
-      end)
-
-    # Process the entries for settings and config
-    settings = process_evaluated_entries(settings_evaluated_keys)
+    # every declaration of a key is needed only for the warnings, so the cached entries keep the one in force
+    {settings, config} =
+      entries
+      |> Enum.map(fn {key, entry} -> {key, Map.delete(entry, :declarations)} end)
+      |> Enum.split_with(fn {_, entry} -> entry.kind == :settings end)
 
     %{
-      config: process_evaluated_entries(config_evaluated_keys),
-      settings: settings,
-      secrets: secrets_from(settings),
-      tracked: tracked_from(settings)
+      config: Map.new(config),
+      settings: Map.new(settings),
+      secrets: secrets_from(entries),
+      tracked: tracked_from(entries),
+      declared: declared_from(entries),
+      categories: categories_from(category_entries),
+      warnings: warnings_from(entries, category_entries)
     }
   end
 
-  # The settings read with `track_overrides: true` at any of their read sites, by key (as for `secrets_from/1`), each with the options of its read sites.
-  defp tracked_from(settings) do
-    for {keys, %{opts: opts}} <- settings,
+  # The keys read with `track_overrides: true` at any of their read sites, by key, each with the options of its read sites (as for `secrets_from/1`).
+  defp tracked_from(entries), do: with_option_at_any_site(entries, :track_overrides, true)
+
+  # The keys read with `type: :secret` at any of their read sites (otp_app first, as `Bonfire.Common.Config.keys_tree/1` gives it), each with the options of its read sites. Worked out from every read site, not from merged options (where the last one merged would win), so that asking whether a key is a secret (on every `Settings.set`) is one lookup and one read site is enough.
+  defp secrets_from(entries), do: with_option_at_any_site(entries, :type, :secret)
+
+  defp with_option_at_any_site(entries, option, value) do
+    for {keys, %{locations: locations, opts: opts}} <- entries,
         is_list(keys),
-        opt(opts, :track_overrides) == true,
+        Enum.any?(locations, &(opt(&1.opts, option) == value)),
         into: %{} do
-      {Bonfire.Common.Config.keys_tree(keys), opts}
+      {keys, opts}
     end
   end
 
-  # The settings read with `type: :secret` at any of their read sites, by key (with the otp_app first, as `Bonfire.Common.Config.keys_tree/1` gives it), each with the options of its read sites. Worked out when the registry is populated, so that asking whether a key is a secret (on every `Settings.set`) is one lookup.
-  defp secrets_from(settings) do
-    for {keys, %{opts: opts}} <- settings,
+  # declared keys, split into exact keys and patterns with a `:*` segment, for `declaration/1`
+  defp declared_from(entries) do
+    for {keys, %{declared: [_ | _] = declared}} <- entries,
         is_list(keys),
-        opt(opts, :type) == :secret,
-        into: %{} do
-      {Bonfire.Common.Config.keys_tree(keys), opts}
+        reduce: %{exact: %{}, wildcards: []} do
+      acc ->
+        if :* in keys,
+          do: %{acc | wildcards: [{keys, declared} | acc.wildcards]},
+          else: %{acc | exact: Map.put(acc.exact, keys, declared)}
     end
+  end
+
+  defp categories_from(category_entries) do
+    category_entries
+    |> Enum.flat_map(fn entry ->
+      case {evaluate(entry.keys, entry.env), evaluate_declaration(entry.declaration, entry.env)} do
+        {[slug], declaration} when is_atom(slug) and is_list(declaration) ->
+          [{slug, declaration}]
+
+        _ ->
+          []
+      end
+    end)
+    |> Map.new()
   end
 
   defp opt(opts, key) when is_list(opts), do: if(Keyword.keyword?(opts), do: opts[key])
   defp opt(%{} = opts, key), do: Map.get(opts, key)
   defp opt(_, _), do: nil
 
-  @doc """
-  Pre-evaluate all keys in a single pass, returning a list of {evaluated_key, key_data} tuples.
-  This allows us to evaluate each key only once before filtering and grouping.
-  """
+  # Evaluate each entry's keys (and the otp_app a `Config.get` names) once, and normalise them as the read resolves them, returning `{key, entry}` tuples to group by key.
   defp pre_evaluate_keys(entries) do
-    entries
-    |> Enum.map(fn entry ->
-      env = entry[:env]
-      evaluated_key = if env, do: evaluate_ast(entry.keys, env: env), else: entry.keys
-      {evaluated_key, entry}
+    Enum.map(entries, fn entry ->
+      written = evaluate(entry.keys, entry[:env])
+      # a `Settings.get` reads under the `otp_app:` of its options when it names one (`Settings.__get__/3`)
+      app = evaluate(entry[:app] || opt(entry[:opts], :otp_app), entry[:env])
+      {normalise_key(written, app), Map.put(entry, :written_keys, written)}
     end)
   end
 
-  @doc """
-  Process pre-evaluated keys to create the final data structure.
-  """
-  defp process_evaluated_entries(evaluated_entries) do
-    # Group by evaluated key
-    evaluated_entries
-    |> Enum.group_by(fn {evaluated_key, _} -> evaluated_key end)
-    |> Enum.map(fn {evaluated_key, key_entries} ->
-      # Extract original key data from evaluated key tuples
-      entries = Enum.map(key_entries, fn {_, entry} -> entry end)
+  defp evaluate(ast, nil), do: ast
+  defp evaluate(ast, env), do: evaluate_ast(ast, env: env)
 
-      # Process each entry to evaluate AST values
-      processed_entries =
-        Enum.map(entries, fn entry ->
-          env = entry[:env]
+  # as `Bonfire.Common.Config.__get__/3` resolves the key: under the otp_app the read names, else through `keys_tree/1`; a key that isn't plain atoms and strings (eg. code that could not be evaluated) is kept as it is
+  defp normalise_key(keys, app) when is_list(app), do: normalise_key(keys, opt(app, :otp_app))
 
-          # Evaluate stored AST if we have an environment
-          evaluated_default =
-            if env, do: evaluate_ast(entry[:default], env: env), else: entry[:default]
-
-          evaluated_opts = if env, do: evaluate_ast(entry[:opts], env: env), else: entry[:opts]
-
-          # Create a new entry with evaluated values
-          %{
-            module: env.module,
-            file: env.file,
-            line: env.line,
-            function: env.function,
-            default: evaluated_default,
-            opts: evaluated_opts
-          }
-        end)
-
-      # Get all default values that are not nil
-      defaults =
-        Enum.map(processed_entries, & &1[:default])
-        |> Enum.reject(&is_nil/1)
-
-      # Get unique default values
-      unique_defaults = Enum.uniq(defaults)
-
-      # Only set default if all entries have the same default value
-      common_default =
-        if length(unique_defaults) == 1 do
-          List.first(unique_defaults)
-        else
-          nil
-        end
-
-      # Merge all opts into a single keyword list
-      merged_opts =
-        processed_entries
-        |> Enum.map(& &1[:opts])
-        |> Bonfire.Common.Enums.deep_merge_reduce()
-
-      {evaluated_key,
-       %{
-         keys: evaluated_key,
-         locations: processed_entries,
-         # Only set default if all entries have the same default
-         default: common_default,
-         # Merged opts from all occurrences
-         opts: merged_opts,
-         # Include all unique defaults
-         defaults: unique_defaults
-       }}
-    end)
-    |> Map.new()
-
-    # |> debug("processed")
+  defp normalise_key(keys, app) when is_atom(app) and not is_nil(app) and app != false do
+    keys = List.wrap(keys)
+    if plain_key?(keys), do: if(List.first(keys) == app, do: keys, else: [app | keys]), else: keys
   end
+
+  defp normalise_key(keys, _app) when is_list(keys) do
+    if plain_key?(keys) and is_atom(hd(keys)),
+      do: Bonfire.Common.Config.keys_tree(keys),
+      else: keys
+  rescue
+    _ -> keys
+  end
+
+  defp normalise_key(key, app) when is_atom(key) and not is_nil(key),
+    do: normalise_key([key], app)
+
+  defp normalise_key(other, _app), do: other
+
+  defp plain_key?([_ | _] = keys), do: Enum.all?(keys, &(is_atom(&1) or is_binary(&1)))
+  defp plain_key?(_), do: false
+
+  # One entry per key: its read sites (with their evaluated defaults and options), the declaration if any, and whether it's a setting.
+  defp build_entry(keys, entries) do
+    locations =
+      entries
+      |> Enum.reject(&(&1[:read_site] == false))
+      |> Enum.map(&location/1)
+
+    declarations =
+      entries
+      |> Enum.filter(&Map.has_key?(&1, :declaration))
+      |> Enum.map(fn entry ->
+        %{
+          declaration: evaluate_declaration(entry.declaration, entry.env),
+          written_keys: entry.written_keys,
+          at: at(entry.env)
+        }
+      end)
+
+    unique_defaults =
+      locations
+      |> Enum.map(& &1[:default])
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    declared =
+      case declarations do
+        [%{declaration: declaration} | _] when is_list(declaration) -> declaration
+        _ -> nil
+      end
+
+    %{
+      keys: keys,
+      locations: locations,
+      # Only set default if all read sites have the same default (a `nil` default is ignored)
+      default: if(length(unique_defaults) == 1, do: List.first(unique_defaults)),
+      defaults: unique_defaults,
+      # the options of all read sites merged, for display only: secrets and tracked keys are worked out from each read site (`with_option_at_any_site/3`), and the declaration is kept apart in `declared`
+      opts: locations |> Enum.map(& &1[:opts]) |> Bonfire.Common.Enums.deep_merge_reduce(),
+      kind:
+        if(declarations != [] or Enum.any?(entries, &(&1[:type] == :settings)),
+          do: :settings,
+          else: :config
+        ),
+      declared: declared,
+      declared_at: if(declared, do: hd(declarations).at),
+      declarations: declarations,
+      hidden: Enum.any?(locations, &(opt(&1.opts, :declare) == false))
+    }
+  end
+
+  defp location(entry) do
+    env = entry[:env]
+
+    %{
+      module: env.module,
+      file: env.file,
+      line: env.line,
+      function: env.function,
+      default: evaluate(entry[:default], env),
+      opts: evaluate(entry[:opts], env)
+    }
+  end
+
+  # where an env or a read site's location is
+  defp at(env_or_location), do: Map.take(env_or_location, [:module, :file, :line])
+
+  # `l("...")` in a declaration stays the untranslated text, and the declaring module is kept in `declared_in:` for its gettext domain (`localise/1` translates when read); the rest is evaluated as for read options
+  defp evaluate_declaration(nil, _env), do: nil
+
+  defp evaluate_declaration(ast, env) do
+    case evaluate_ast(ast, env: env, defer_l10n: true) do
+      declaration when is_list(declaration) ->
+        if Keyword.keyword?(declaration),
+          do: Keyword.put(declaration, :declared_in, env.module),
+          else: {:invalid, declaration}
+
+      other ->
+        {:invalid, other}
+    end
+  end
+
+  defp warnings_from(entries, category_entries) do
+    key_warnings =
+      Enum.flat_map(entries, fn {keys, entry} ->
+        declaration_warnings(keys, entry) ++ drift_warnings(keys, entry)
+      end)
+
+    category_warnings =
+      category_entries
+      |> Enum.group_by(&evaluate(&1.keys, &1.env))
+      |> Enum.filter(fn {_slug, entries} -> length(entries) > 1 end)
+      |> Enum.map(fn {slug, entries} ->
+        %{kind: :duplicate_category, keys: slug, at: Enum.map(entries, &at(&1.env))}
+      end)
+
+    key_warnings ++ category_warnings
+  end
+
+  defp declaration_warnings(_keys, %{declarations: []}), do: []
+
+  defp declaration_warnings(keys, %{declarations: declarations} = entry) do
+    at = Enum.map(declarations, & &1.at)
+
+    [
+      if(length(declarations) > 1, do: %{kind: :duplicate_declaration, keys: keys, at: at}),
+      if(entry.hidden, do: %{kind: :declared_and_hidden, keys: keys, at: at}),
+      if(
+        Enum.any?(declarations, &match?({:invalid, _}, &1.declaration)) or
+          invalid_scopes?(entry.declared),
+        do: %{kind: :invalid_declaration, keys: keys, at: at}
+      ),
+      if(is_list(entry.declared) and Keyword.has_key?(entry.declared, :type) and
+           not ValueType.known?(entry.declared[:type]),
+         do: %{kind: :unknown_type, keys: keys, at: at, type: entry.declared[:type]}
+      ),
+      if(Enum.any?(declarations, &match?([:* | _], &1.written_keys)),
+        do: %{kind: :wildcard_first_segment, keys: keys, at: at}
+      )
+    ]
+    |> Enum.reject(&is_nil/1)
+  end
+
+  # plan v2's single `scope:`, or `scopes:` that isn't a list, when only evaluation shows it (a literal one is a compile error)
+  defp invalid_scopes?(declared) when is_list(declared),
+    do: Keyword.has_key?(declared, :scope) or not is_list(declared[:scopes] || [])
+
+  defp invalid_scopes?(_), do: false
+
+  # different defaults at the read sites of a declared key (an undeclared key's are shown in the registry page instead)
+  defp drift_warnings(keys, %{declared: [_ | _], defaults: [_, _ | _] = defaults, locations: locs}),
+    do: [%{kind: :default_drift, keys: keys, defaults: defaults, at: Enum.map(locs, &at/1)}]
+
+  defp drift_warnings(_keys, _entry), do: []
+
 
   @doc """
   Find all registered keys from modules.
@@ -175,8 +290,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
             function_exported?(module, :__bonfire_config_keys__, 0)
         end
       )
-
-    # |> debug("modules_with_keys")
 
     # Collect all registered keys
     Enum.flat_map(modules_with_keys, fn {_app, k_modules} ->
@@ -245,6 +358,102 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def tracked?(keys) when is_list(keys),
     do: Map.has_key?(Map.get(cached_data(), :tracked, %{}), keys) or secret?(keys)
 
+  @doc """
+  The declaration of a key (with the otp_app first, as `Bonfire.Common.Config.keys_tree/1` gives it), untranslated, or `nil`: the exact key's, else that of a pattern with `:*` segments that matches it (a `:*` matches any one segment, an atom or a string). Used on every write of a declared key, so it reads only the cached lookup.
+  """
+  def declaration(keys) when is_list(keys) do
+    %{exact: exact, wildcards: wildcards} = declared_lookup()
+
+    Map.get(exact, keys) ||
+      Enum.find_value(wildcards, fn {pattern, declaration} ->
+        if wildcard_match?(pattern, keys), do: declaration
+      end)
+  end
+
+  def declaration(_), do: nil
+
+  @doc "Whether any key is declared, so a write can skip looking for declared keys when none is."
+  def any_declared? do
+    %{exact: exact, wildcards: wildcards} = declared_lookup()
+    map_size(exact) > 0 or wildcards != []
+  end
+
+  defp declared_lookup, do: Map.get(cached_data(), :declared, %{exact: %{}, wildcards: []})
+
+  defp wildcard_match?([:* | pattern], [_ | keys]), do: wildcard_match?(pattern, keys)
+  defp wildcard_match?([same | pattern], [same | keys]), do: wildcard_match?(pattern, keys)
+  defp wildcard_match?([], []), do: true
+  defp wildcard_match?(_, _), do: false
+
+  @doc "The declared keys (settings and config), each with its entry, the declaration translated."
+  def declared do
+    all_entries()
+    |> Enum.filter(fn {_keys, entry} -> is_list(entry[:declared]) end)
+    |> Map.new(fn {keys, entry} -> {keys, localise_entry(entry)} end)
+  end
+
+  @doc "The keys nobody declares, other than those a read site opts out with `declare: false`: the gaps (`mix bonfire.settings.gaps`)."
+  def undeclared do
+    all_entries()
+    |> Enum.reject(fn {_keys, entry} -> is_list(entry[:declared]) or entry[:hidden] end)
+    |> Map.new()
+  end
+
+  @doc "The keys a read site opts out with `declare: false` (internal, not a setting)."
+  def hidden do
+    all_entries()
+    |> Enum.filter(fn {_keys, entry} -> entry[:hidden] end)
+    |> Map.new()
+  end
+
+  @doc "The entry of a key (normalised with `Bonfire.Common.Config.keys_tree/1`): where it is declared and read, with its declaration translated, or `nil`."
+  def locate(keys) do
+    keys = normalise_key(keys, nil)
+    if entry = Map.get(all_entries(), keys), do: localise_entry(entry)
+  end
+
+  defp all_entries, do: Map.merge(config(), settings())
+
+  @doc """
+  What the registry found wrong when it was built: each a map with `kind:` (`:duplicate_declaration`, `:declared_and_hidden`, `:invalid_declaration`, `:unknown_type`, `:wildcard_first_segment`, `:duplicate_category`, `:default_drift`), the `keys:` and where (`at:`). Stored with the registry and counted, not logged.
+  """
+  def warnings, do: Map.get(cached_data(), :warnings, [])
+
+  @doc "The warnings that make `mix bonfire.settings.gaps --strict` fail: every kind but `:default_drift`, ie. a declaration that is duplicated, conflicts with a `declare: false` opt-out, or can't be enforced."
+  def strict_warnings, do: Enum.filter(warnings(), &(&1.kind in @strict_warnings))
+
+  @doc "The declared settings categories, by name, translated."
+  def categories do
+    cached_data()
+    |> Map.get(:categories, %{})
+    |> Map.new(fn {slug, declaration} -> {slug, localise(declaration)} end)
+  end
+
+  @doc "A category's declaration, translated: the declared one, or for a category only named by declarations, a `name:` made from it."
+  def category(slug) when is_atom(slug) do
+    Map.get(categories(), slug) ||
+      [name: slug |> to_string() |> String.replace("_", " ") |> String.capitalize()]
+  end
+
+  @doc """
+  Translates a declaration's display strings (`name:`, `description:`, `keywords:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
+  """
+  def localise(declaration) when is_list(declaration) do
+    if Keyword.keyword?(declaration),
+      do:
+        Bonfire.Common.Localise.Gettext.Helpers.localise_tree(
+          declaration,
+          declaration[:declared_in],
+          @localised_keys
+        ),
+      else: declaration
+  end
+
+  def localise(other), do: other
+
+  defp localise_entry(%{declared: declared} = entry), do: %{entry | declared: localise(declared)}
+  defp localise_entry(entry), do: entry
+
   @doc "Get all keys (both config and settings)"
   def all do
     %{
@@ -256,56 +465,36 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   @doc "Format the registry for display/documentation"
   def format_registry do
     %{
-      config:
-        Enum.map(config(), fn {keys, data} ->
+      config: Enum.map(config(), &format_entry/1),
+      settings: Enum.map(settings(), &format_entry/1)
+    }
+  end
+
+  defp format_entry({keys, data}) do
+    %{
+      keys: keys,
+      default: data.default,
+      defaults: data.defaults || [],
+      opts: data.opts,
+      locations:
+        Enum.map(data.locations || [], fn loc ->
           %{
-            keys: keys,
-            default: data.default,
-            defaults: data.defaults || [],
-            opts: data.opts,
-            locations:
-              Enum.map(data.locations || [], fn loc ->
-                %{
-                  module: inspect(loc.module),
-                  file: loc.file,
-                  line: loc.line,
-                  default: loc.default,
-                  opts: loc.opts
-                }
-              end)
-          }
-        end),
-      settings:
-        Enum.map(settings(), fn {keys, data} ->
-          %{
-            keys: keys,
-            default: data.default,
-            defaults: data.defaults || [],
-            opts: data.opts,
-            locations:
-              Enum.map(data.locations || [], fn loc ->
-                %{
-                  module: inspect(loc.module),
-                  file: loc.file,
-                  line: loc.line,
-                  default: loc.default,
-                  opts: loc.opts
-                }
-              end)
+            module: inspect(loc.module),
+            file: loc.file,
+            line: loc.line,
+            default: loc.default,
+            opts: loc.opts
           }
         end)
     }
   end
-
-  @doc """
-  Format the registry for display/documentation
-  """
 
   # Common AST processing logic shared between evaluate_ast and simplified_ast
   defp process_ast(ast, opts \\ []) do
     processor = opts[:processor] || (& &1)
     env = opts[:env]
     on_error = opts[:on_error] || (&format_ast/1)
+    defer_l10n? = opts[:defer_l10n] == true
 
     try do
       # is_atom(ast) or is_number(ast) or is_binary(ast) or is_boolean(ast) or is_nil(ast) or ast == [] or ast == %{}
@@ -320,6 +509,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           ast
 
         # Handle l("text") functions - extract the string
+        # a declaration's strings stay untranslated until read (`localise/1`, with the gettext domain of the module in its `declared_in:`), so the cached registry isn't in the language of whoever built it
+        {:l, _, [text]} when is_binary(text) and defer_l10n? ->
+          text
+
         {:l, _, [text]} when is_binary(text) ->
           # the string belongs to whichever extension declared the setting, so the gettext domain
           # has to come from `env.module` — without it the lookup goes to the `bonfire` domain,
