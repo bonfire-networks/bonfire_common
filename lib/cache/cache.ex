@@ -321,7 +321,7 @@ defmodule Bonfire.Common.Cache do
 
           case CacheBackend.has_key?(backend, key, inner_opts) do
             {:ok, true} ->
-              debug(key, "getting from cache")
+              # debug(key, "getting from cache")
               # warn(key, "getting from cache", trace_limit: 100)
 
               # the entry can expire or be removed between `has_key?` and `get`, which then reads it as `nil`: only a key still there means a cached `nil`, otherwise it's a miss
@@ -393,7 +393,7 @@ defmodule Bonfire.Common.Cache do
       ret
     else
       ret ->
-        debug(key, "fetched and putting in cache for next time")
+        # debug(key, "fetched and putting in cache for next time")
         CacheBackend.put(backend, key, ret, Keyword.put(inner_opts, :expire, expire))
         ret
     end

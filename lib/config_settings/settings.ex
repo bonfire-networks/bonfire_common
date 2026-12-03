@@ -161,11 +161,15 @@ defmodule Bonfire.Common.Settings do
           {otp_app, keys}
       end
 
-    info(keys_tree, "Get settings in #{inspect(otp_app)} for", trace_skip: 1)
+    # info(keys_tree, "Get settings in #{inspect(otp_app)} for", trace_skip: 1)
 
     if opts[:type] == :secret,
       do: get_secret(keys_tree, default, otp_app, opts),
       else: get_settings(keys_tree, env_default(opts, default), otp_app, opts)
+  end
+
+  def __get__(key, default, opts) do
+    __get__([key], default, opts)
   end
 
   # With the option `default_from_env: "VAR"`, the environment variable (read with `Bonfire.Common.EnvSecrets.env_or_file/1`, so `VAR_FILE` works too) is the baseline: what the read gives when nothing is stored or configured for the key, in place of the code's default. The value is the string the variable holds.
@@ -272,10 +276,6 @@ defmodule Bonfire.Common.Settings do
     else
       _ -> nil
     end
-  end
-
-  def __get__(key, default, opts) do
-    __get__([key], default, opts)
   end
 
   if Config.env() == :test do
@@ -415,13 +415,14 @@ defmodule Bonfire.Common.Settings do
 
   """
   def do_get_in(result, keys_tree, default) when is_list(keys_tree) do
-    debug(keys_tree, "lookup settings", trace_skip: 2)
+    # debug(keys_tree, "lookup settings", trace_skip: 2)
 
     if is_list(result) and Keyword.keyword?(result) do
       # Enums.get_in_access_keys(result, keys_tree, :not_set)
       get_in(result, keys_tree)
       |> maybe_fallback(default)
-      |> debug("settings for #{inspect(keys_tree)}", trace_skip: 2)
+
+      # |> debug("settings for #{inspect(keys_tree)}", trace_skip: 2)
     else
       if is_map(result) or is_list(result) do
         lookup =
@@ -431,7 +432,8 @@ defmodule Bonfire.Common.Settings do
 
         ed(lookup, keys_tree, nil)
         |> maybe_fallback(default)
-        |> debug("settings for #{inspect(keys_tree)}", trace_skip: 2)
+
+        # |> debug("settings for #{inspect(keys_tree)}", trace_skip: 2)
       else
         error(result, "Settings are in an invalid structure and can't be used", trace_skip: 2)
         default
@@ -722,7 +724,7 @@ defmodule Bonfire.Common.Settings do
 
         # Logs the scope id only. This used to pipe the settings into `info/2`, which printed the user's whole settings struct on every `Settings.get`: where the log level is `info` that costs more the more the user has stored (eg. a long list of keywords), many times per page.
         # |> info("settings maybe_fetched for #{scope_id}")
-        info(scope_id, "settings maybe_fetched for")
+        # info(scope_id, "settings maybe_fetched for")
 
         settings
     end
@@ -1062,10 +1064,15 @@ defmodule Bonfire.Common.Settings do
 
     if is_map(converted) and ConfigSettingsRegistry.any_declared?() do
       # the same keys, with the values as they came
-      raw = input_to_atoms(data, Keyword.merge(atom_opts, values: false, values_to_integers: false))
+      raw =
+        input_to_atoms(data, Keyword.merge(atom_opts, values: false, values_to_integers: false))
 
       {:ok, kept, _} =
-        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn _, _, path, _, acc ->
+        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn _,
+                                                                                _,
+                                                                                path,
+                                                                                _,
+                                                                                acc ->
           {:ok, raw_at(raw, path), acc}
         end)
 
@@ -1170,16 +1177,18 @@ defmodule Bonfire.Common.Settings do
     maybe_apply(Bonfire.Search, :maybe_unindex, [current_user])
     |> debug("deleetd?")
 
-    Bonfire.Boundaries.Controlleds.remove_acls(
-      current_user,
-      :everyone_may_see_read,
-      skip_boundary_check: true
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :remove_acls,
+      [current_user, :everyone_may_see_read, [skip_boundary_check: true]],
+      fallback_return: nil
     )
 
-    Bonfire.Boundaries.Controlleds.add_acls(
-      current_user,
-      :everyone_may_read,
-      skip_boundary_check: true
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :add_acls,
+      [current_user, :everyone_may_read, [skip_boundary_check: true]],
+      fallback_return: nil
     )
 
     result = do_set(attrs, opts)
@@ -1194,16 +1203,18 @@ defmodule Bonfire.Common.Settings do
        ) do
     current_user = current_user_required!(opts)
 
-    Bonfire.Boundaries.Controlleds.remove_acls(
-      current_user,
-      :everyone_may_read,
-      skip_boundary_check: true
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :remove_acls,
+      [current_user, :everyone_may_read, [skip_boundary_check: true]],
+      fallback_return: nil
     )
 
-    Bonfire.Boundaries.Controlleds.add_acls(
-      current_user,
-      :everyone_may_see_read,
-      skip_boundary_check: true
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :add_acls,
+      [current_user, :everyone_may_see_read, [skip_boundary_check: true]],
+      fallback_return: nil
     )
 
     result = do_set(attrs, opts)
@@ -1211,11 +1222,6 @@ defmodule Bonfire.Common.Settings do
     purge_circle_members_embed()
     result
   end
-
-  # whether someone is discoverable decides whether guests see them in a circle's members, so the saved copies of that widget's embed go
-  defp purge_circle_members_embed,
-    do:
-      maybe_apply(Bonfire.UI.Common.Widgets, :bust_embed, [:circle_members], fallback_return: nil)
 
   # defp set_with_hooks(%{activity_pub: %{mrf_keyword: mrf_keyword}} = attrs, opts) do
   #   result =
@@ -1283,6 +1289,12 @@ defmodule Bonfire.Common.Settings do
     result
   end
 
+  defp do_set_with_hooks(attrs, opts) do
+    result = do_set(attrs, opts)
+    maybe_reset_caches(attrs)
+    result
+  end
+
   # So the account-only pages (eg. the user picker after login) match the language the account's people use. Written once: an account that has a language keeps it, whoever changes theirs later. "Of its own" reads the account scope alone, as the merged read falls back to the instance default and cannot tell unset from set.
   defp maybe_put_account_language(locale, {:current_user, _user}, opts) when not is_nil(locale) do
     with %{} = account <- current_account(opts),
@@ -1302,11 +1314,10 @@ defmodule Bonfire.Common.Settings do
 
   defp maybe_put_account_language(_locale, _scope, _opts), do: :skip
 
-  defp do_set_with_hooks(attrs, opts) do
-    result = do_set(attrs, opts)
-    maybe_reset_caches(attrs)
-    result
-  end
+  # whether someone is discoverable decides whether guests see them in a circle's members, so the saved copies of that widget's embed go
+  defp purge_circle_members_embed,
+    do:
+      maybe_apply(Bonfire.UI.Common.Widgets, :bust_embed, [:circle_members], fallback_return: nil)
 
   defp maybe_reset_caches(attrs) when is_map(attrs) do
     Enum.each(attrs, fn

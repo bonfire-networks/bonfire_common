@@ -146,9 +146,15 @@ defmodule Bonfire.Common.Settings.ValueType do
     url = value |> field(:url) |> to_text() |> trim()
 
     cond do
-      name in [nil, ""] -> {:error, l("every link needs a label")}
-      not Bonfire.Common.URIs.safe_link?(url) -> {:error, l("a link must go to an address starting with http(s):// or to a page here, like /about")}
-      true -> {:ok, %{name: name, url: url}}
+      name in [nil, ""] ->
+        {:error, l("every link needs a label")}
+
+      not Bonfire.Common.URIs.safe_link?(url) ->
+        {:error,
+         l("a link must go to an address starting with http(s):// or to a page here, like /about")}
+
+      true ->
+        {:ok, %{name: name, url: url}}
     end
   end
 

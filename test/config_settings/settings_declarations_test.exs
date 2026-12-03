@@ -38,7 +38,11 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
 
     def read do
-      Config.declare_and_get([name: l("Guest title"), type: :string], [:declared_probe, :title], nil)
+      Config.declare_and_get(
+        [name: l("Guest title"), type: :string],
+        [:declared_probe, :title],
+        nil
+      )
 
       # read under the app its options name
       Settings.declare_and_get([type: :boolean], [:declared_probe, :in_app], false,
@@ -59,7 +63,12 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       Settings.declare_and_get([type: :string], [:declared_probe, :twice], nil)
       Settings.declare_and_get([type: :string], [:declared_probe, :twice], nil)
       # a type the compiler can't see is checked when the registry is built
-      Settings.declare_and_get([type: String.to_atom("wat")], [:declared_probe, :unknown_type], nil)
+      Settings.declare_and_get(
+        [type: String.to_atom("wat")],
+        [:declared_probe, :unknown_type],
+        nil
+      )
+
       Settings.declare_and_get([type: :integer], [:declared_probe, :internal], 1)
     end
   end
@@ -74,7 +83,9 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
   test "declare_and_get reads exactly as get does" do
     assert "minimal" == Declaring.header()
-    assert Declaring.header() == Bonfire.Common.Settings.get([:declared_probe, :guest_header], "minimal")
+
+    assert Declaring.header() ==
+             Bonfire.Common.Settings.get([:declared_probe, :guest_header], "minimal")
   end
 
   test "a key read with Config but declared is a setting, under its normalised key" do

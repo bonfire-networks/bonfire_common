@@ -156,5 +156,6 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
     refute Jason.encode!(stored_json()) =~ @secret_value
   end
 
-  defp atom_keys(%{} = map), do: Map.new(map, fn {k, v} -> {Bonfire.Common.Types.maybe_to_atom(k), v} end)
+  defp atom_keys(%{} = map),
+    do: Map.new(map, fn {k, v} -> {Bonfire.Common.Types.maybe_to_atom(k), v} end)
 end

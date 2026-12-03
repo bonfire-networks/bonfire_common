@@ -1002,6 +1002,8 @@ defmodule Bonfire.Common.URIs do
     )
   end
 
+  def normalise_local_links(content, _format), do: content
+
   defp do_normalise_local_md_links(content, local_instance) do
     content
     # handle local AP paths, type-aware via `localise_ap_path/1`
@@ -1015,8 +1017,6 @@ defmodule Bonfire.Common.URIs do
 
     # |> debug(content)
   end
-
-  def normalise_local_links(content, _format), do: content
 
   # Regex patterns for normalizing links (actors: legacy username URLs + new-scheme ULID URLs)
   defp md_ap_paths_regex(local_instance),

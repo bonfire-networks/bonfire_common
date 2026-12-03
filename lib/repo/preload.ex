@@ -324,12 +324,12 @@ defmodule Bonfire.Common.Repo.Preload do
      end)}
   end
 
+  defp preload_shape(object, _entries), do: object_schema(object)
+
   defp preload_shape_schema(%Needle.Pointer{} = pointer, _schema),
     do: {Needle.Pointer, concrete_pointer_schema(pointer)}
 
   defp preload_shape_schema(_object, schema), do: schema
-
-  defp preload_shape(object, _entries), do: object_schema(object)
 
   defp nested_preload_shape(%Ecto.Association.NotLoaded{}, _entries), do: :not_loaded
   defp nested_preload_shape(%_{} = object, entries), do: preload_shape(object, entries)
@@ -469,31 +469,6 @@ defmodule Bonfire.Common.Repo.Preload do
     end)
   end
 
-  defp loaded_assoc_objects(%{} = object, assoc) do
-    case Map.get(object, assoc) do
-      %Ecto.Association.NotLoaded{} -> []
-      %_{} = loaded -> [loaded]
-      loaded when is_list(loaded) -> Enum.filter(loaded, &is_struct(&1))
-      _ -> []
-    end
-  end
-
-  defp loaded_assoc_objects(_object, _assoc), do: []
-
-  defp loaded_assoc_schemas(objects) do
-    objects
-    |> Enum.map(fn
-      %Needle.Pointer{} = pointer -> concrete_pointer_schema(pointer)
-      object -> object_schema(object)
-    end)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
-  end
-
-  defp concrete_pointer_schema(pointer) do
-    Bonfire.Common.Types.object_type_schema(pointer) || Needle.Pointer
-  end
-
   def maybe_preloads_per_nested_schema(%{edges: edges} = page, path, schema_and_or_preloads, opts) do
     %{
       page
@@ -525,6 +500,31 @@ defmodule Bonfire.Common.Repo.Preload do
 
   def maybe_preloads_per_nested_schema(object, _, _, _opts), do: object
 
+  defp loaded_assoc_objects(%{} = object, assoc) do
+    case Map.get(object, assoc) do
+      %Ecto.Association.NotLoaded{} -> []
+      %_{} = loaded -> [loaded]
+      loaded when is_list(loaded) -> Enum.filter(loaded, &is_struct(&1))
+      _ -> []
+    end
+  end
+
+  defp loaded_assoc_objects(_object, _assoc), do: []
+
+  defp loaded_assoc_schemas(objects) do
+    objects
+    |> Enum.map(fn
+      %Needle.Pointer{} = pointer -> concrete_pointer_schema(pointer)
+      object -> object_schema(object)
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp concrete_pointer_schema(pointer) do
+    Bonfire.Common.Types.object_type_schema(pointer) || Needle.Pointer
+  end
+
   # Group objects by how much of the path they have
   defp group_objects_by_path_depth(objects, path) do
     objects
@@ -547,7 +547,8 @@ defmodule Bonfire.Common.Repo.Preload do
         _ -> {:cont, index + 1}
       end
     end)
-    |> debug()
+
+    # |> debug()
   end
 
   @doc """

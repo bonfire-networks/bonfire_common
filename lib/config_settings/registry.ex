@@ -109,6 +109,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp pre_evaluate_keys(entries) do
     Enum.map(entries, fn entry ->
       written = evaluate(entry.keys, entry[:env])
+
       # a `Settings.get` reads under the `otp_app:` of its options when it names one (`Settings.__get__/3`)
       app = evaluate(entry[:app] || opt(entry[:opts], :otp_app), entry[:env])
       {normalise_key(written, app), Map.put(entry, :written_keys, written)}
@@ -253,9 +254,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           invalid_scopes?(entry.declared),
         do: %{kind: :invalid_declaration, keys: keys, at: at}
       ),
-      if(is_list(entry.declared) and Keyword.has_key?(entry.declared, :type) and
-           not ValueType.known?(entry.declared[:type]),
-         do: %{kind: :unknown_type, keys: keys, at: at, type: entry.declared[:type]}
+      if(
+        is_list(entry.declared) and Keyword.has_key?(entry.declared, :type) and
+          not ValueType.known?(entry.declared[:type]),
+        do: %{kind: :unknown_type, keys: keys, at: at, type: entry.declared[:type]}
       ),
       if(Enum.any?(declarations, &match?([:* | _], &1.written_keys)),
         do: %{kind: :wildcard_first_segment, keys: keys, at: at}
@@ -272,10 +274,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   # different defaults at the read sites of a declared key (an undeclared key's are shown in the registry page instead)
   defp drift_warnings(keys, %{declared: [_ | _], defaults: [_, _ | _] = defaults, locations: locs}),
-    do: [%{kind: :default_drift, keys: keys, defaults: defaults, at: Enum.map(locs, &at/1)}]
+       do: [%{kind: :default_drift, keys: keys, defaults: defaults, at: Enum.map(locs, &at/1)}]
 
   defp drift_warnings(_keys, _entry), do: []
-
 
   @doc """
   Find all registered keys from modules.

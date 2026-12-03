@@ -393,13 +393,10 @@ defmodule Bonfire.Common.Localise do
     |> Enum.reject(&is_nil/1)
     |> Enum.uniq()
     |> Enum.map(&Bonfire.Common.Localise.Cldr.validate_locale(&1))
-    |> Enum.filter_map(
-      fn
-        {:ok, _tag} -> true
-        _ -> false
-      end,
-      fn {:ok, tag} -> tag end
-    )
+    |> Enum.flat_map(fn
+      {:ok, tag} -> [tag]
+      _ -> []
+    end)
   end
 
   defp error_or_set_default_locale(e, default) do

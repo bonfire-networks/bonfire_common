@@ -441,6 +441,10 @@ defmodule Bonfire.Common.Needles do
     end
   end
 
+  def follow!(pointers, opts) do
+    do_follow!(pointers, opts)
+  end
+
   @doc """
   Resolve a *virtual* pointer to its concrete struct IN-MEMORY (no DB query), by re-typing the
   pointer's already-loaded fields into the pointed-to (virtual) schema — so callers can
@@ -464,10 +468,6 @@ defmodule Bonfire.Common.Needles do
   end
 
   def maybe_follow_virtual(other), do: other
-
-  def follow!(pointers, opts) do
-    do_follow!(pointers, opts)
-  end
 
   defp do_follow!(pointer_or_pointers, opts) do
     case preload!(pointer_or_pointers, opts) do

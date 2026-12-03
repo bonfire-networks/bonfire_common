@@ -142,7 +142,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
       raise CompileError,
         file: caller.file,
         line: caller.line,
-        description: "a settings declaration takes `scopes:` (a list, eg. `scopes: [:instance]`), not `scope:`"
+        description:
+          "a settings declaration takes `scopes:` (a list, eg. `scopes: [:instance]`), not `scope:`"
     end
 
     case Keyword.fetch(declaration, :scopes) do
