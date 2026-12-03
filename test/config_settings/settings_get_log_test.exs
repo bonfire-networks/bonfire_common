@@ -8,6 +8,7 @@ defmodule Bonfire.Common.SettingsGetLogTest do
   @moduletag :backend
 
   import ExUnit.CaptureLog
+  require Logger
 
   alias Bonfire.Common.Settings
 
@@ -28,12 +29,14 @@ defmodule Bonfire.Common.SettingsGetLogTest do
 
     log =
       capture_log([level: :info], fn ->
+        Logger.info("settings_get_log_test capture marker")
+
         assert Settings.__get__([:some_key], nil, current_user: user, otp_app: :bonfire_social) ==
                  1
       end)
 
-    # the positive first: the read does log, at this level, and names the user's settings by id
-    assert log =~ "log_test_user"
+    # the positive first: the capture sees `info` events, so the refute below means something (a read itself no longer logs at `info`)
+    assert log =~ "settings_get_log_test capture marker"
 
     refute log =~ "logmarker"
   end
