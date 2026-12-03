@@ -142,6 +142,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
 
   # the values are AST here (eg. `~w(...)`), checked when the registry is built
   defp literal_type_known?({:enum, _values}), do: true
+  defp literal_type_known?({:enum_from, _keys}), do: true
   defp literal_type_known?({:list, inner}), do: literal_type_known?(inner)
   defp literal_type_known?(_not_literal), do: :unknown
 

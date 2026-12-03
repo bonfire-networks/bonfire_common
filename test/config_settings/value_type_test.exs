@@ -59,6 +59,28 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
     assert {:error, _} = ValueType.cast(:link, %{name: "Bad", url: "javascript:alert(1)"})
   end
 
+  test "markdown is checked as text" do
+    assert {:ok, "**Welcome**"} = ValueType.cast(:markdown, "**Welcome**")
+    assert {:error, _} = ValueType.cast(:markdown, "too long", max: 3)
+    assert ValueType.known?(:markdown)
+  end
+
+  test "an image is a safe address" do
+    assert {:ok, "/data/uploads/banner.png"} = ValueType.cast(:image, " /data/uploads/banner.png ")
+    assert {:ok, "https://example.com/icon.png"} = ValueType.cast(:image, "https://example.com/icon.png")
+    assert {:error, _} = ValueType.cast(:image, "javascript:alert(1)")
+    assert {:error, _} = ValueType.cast(:image, %{url: "/x.png"})
+  end
+
+  test "an enum from config takes one of the values the config lists when written" do
+    Process.put([:bonfire, :value_type_test_fonts], ["Inter", "Luciole"])
+
+    assert {:ok, "Luciole"} = ValueType.cast({:enum_from, [:value_type_test_fonts]}, "Luciole")
+    assert {:error, _} = ValueType.cast({:enum_from, [:value_type_test_fonts]}, "Comic Sans")
+    assert {:error, _} = ValueType.cast({:enum_from, [:value_type_test_no_options]}, "Inter")
+    assert ValueType.known?({:enum_from, [:ui, :font_families]})
+  end
+
   test "an unknown type lets the value through, and known?/1 says it's unknown" do
     assert {:ok, "anything"} = ValueType.cast(:wat, "anything")
     refute ValueType.known?(:wat)

@@ -8,10 +8,13 @@ defmodule Bonfire.Common.Settings.ValueType do
     * `:boolean` - `true`/`false`, or the texts `"true"`, `"on"`, `"1"`, `"yes"` and their opposites (`Bonfire.Common.Types.maybe_to_boolean/1`)
     * `:integer` - an integer, or a text that is one; `min:` and `max:` bound it
     * `:string`, `:text` - a text (an atom or a number is turned into its text); `max:` bounds its length
+    * `:markdown` - a text written in Markdown, checked as `:text`
     * `{:enum, values}` - one of `values`, stored exactly as declared: a string enum stores strings and an atom enum atoms, whichever form the value arrives in
+    * `{:enum_from, keys}` - one of the values listed in the app config at `keys` when the value is written (eg. `{:enum_from, [:ui, :font_families]}`), checked as `{:enum, values}`
     * `:atom` - an atom, or a text naming an atom that exists
     * `{:list, type}` - a list (or a form's `%{"0" => ..., "1" => ...}`) of values of `type`; `max:` bounds its length. A list replaces what is stored rather than merging into it
     * `:link` - a `%{name: label, url: address}` with a label, going to a safe address (`Bonfire.Common.URIs.safe_link?/1`)
+    * `:image` - the address of an image: a web address or a path of this instance (`Bonfire.Common.URIs.safe_link?/1`), as an upload stores it
     * `:map` - a map
 
   `nil` (how a key is removed) and `""` (how a form unsets a key) always pass.
@@ -21,11 +24,12 @@ defmodule Bonfire.Common.Settings.ValueType do
   use Bonfire.Common.Localise
   alias Bonfire.Common.Types
 
-  @scalar_types [:boolean, :integer, :string, :text, :atom, :link, :map]
+  @scalar_types [:boolean, :integer, :string, :text, :markdown, :atom, :link, :image, :map]
 
   @doc "Whether `type` is a value type this module knows."
   def known?(type) when type in @scalar_types, do: true
   def known?({:enum, values}) when is_list(values) and values != [], do: true
+  def known?({:enum_from, keys}) when is_list(keys) and keys != [], do: true
   def known?({:list, type}), do: known?(type)
   def known?(_), do: false
 
@@ -59,6 +63,8 @@ defmodule Bonfire.Common.Settings.ValueType do
 
   def cast(:integer, _value, _opts), do: {:error, l("must be a whole number")}
 
+  def cast(:markdown, value, opts), do: cast(:text, value, opts)
+
   def cast(type, value, opts) when type in [:string, :text] do
     case to_text(value) do
       text when is_binary(text) ->
@@ -84,6 +90,14 @@ defmodule Bonfire.Common.Settings.ValueType do
 
       declared ->
         {:ok, declared}
+    end
+  end
+
+  def cast({:enum_from, keys}, value, opts) do
+    # keys known only at runtime: `__get__/2` rather than the `get` macro, which registers its keys at compile time
+    case Bonfire.Common.Config.__get__(keys, []) do
+      [_ | _] = values -> cast({:enum, values}, value, opts)
+      _ -> {:error, l("has no options to pick from")}
     end
   end
 
@@ -139,6 +153,16 @@ defmodule Bonfire.Common.Settings.ValueType do
   end
 
   def cast(:link, _value, _opts), do: {:error, l("must be a link with a label and an address")}
+
+  def cast(:image, value, _opts) when is_binary(value) do
+    url = String.trim(value)
+
+    if Bonfire.Common.URIs.safe_link?(url),
+      do: {:ok, url},
+      else: {:error, l("must be the address of an image, starting with http(s):// or /")}
+  end
+
+  def cast(:image, _value, _opts), do: {:error, l("must be the address of an image")}
 
   def cast(:map, %{} = value, _opts) when not is_struct(value), do: {:ok, value}
   def cast(:map, _value, _opts), do: {:error, l("must be a map")}
