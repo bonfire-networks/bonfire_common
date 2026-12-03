@@ -9,7 +9,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   """
   use GenServer, restart: :transient
   use Untangle
-  import Bonfire.Common.Utils
+  require Bonfire.Common.Utils
   Bonfire.Common.Utils.__common_utils__()
   Bonfire.Common.Utils.__localise__()
 
@@ -800,7 +800,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp use_alias(env, parts) do
     env.aliases
     # |> debug("all_aliases")
-    |> Enum.filter(fn {as, fqn} ->
+    |> Enum.filter(fn {as, _fqn} ->
       Module.concat([as]) == Module.concat(parts)
     end)
     # |> Enum.filter(fn {_as, fqn} ->

@@ -688,7 +688,8 @@ defmodule Bonfire.Common.Extend do
       end
       |> Map.new()
       # |> info("caching loaded app names")
-      |> tap(&debug(map_size(&1), "caching loaded app names, count"))
+      # TODO: commented out because it logs on every compile-time rebuild of the app list; before re-enabling, log only when the count changes
+      # |> tap(&debug(map_size(&1), "caching loaded app names, count"))
       |> :persistent_term.put(@loaded_apps_names_key, ...)
 
       apps_map

@@ -66,8 +66,12 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
   end
 
   test "an image is a safe address" do
-    assert {:ok, "/data/uploads/banner.png"} = ValueType.cast(:image, " /data/uploads/banner.png ")
-    assert {:ok, "https://example.com/icon.png"} = ValueType.cast(:image, "https://example.com/icon.png")
+    assert {:ok, "/data/uploads/banner.png"} =
+             ValueType.cast(:image, " /data/uploads/banner.png ")
+
+    assert {:ok, "https://example.com/icon.png"} =
+             ValueType.cast(:image, "https://example.com/icon.png")
+
     assert {:error, _} = ValueType.cast(:image, "javascript:alert(1)")
     assert {:error, _} = ValueType.cast(:image, %{url: "/x.png"})
   end

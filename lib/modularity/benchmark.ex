@@ -1,6 +1,6 @@
 defmodule Bonfire.Common.Benchmark do
   @moduledoc "Simple way to measure the execution time of functions. It is preferred to use `@decorate` from `Untangle` instead."
-  import Logger
+  require Logger
 
   def apply_timed(function) do
     {time, result} = :timer.tc(function)

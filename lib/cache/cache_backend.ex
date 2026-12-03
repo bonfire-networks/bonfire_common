@@ -127,7 +127,7 @@ defmodule Bonfire.Common.Cache.Backend do
   def execute_transaction(Cachex, _key, fun, opts),
     do: Cachex.execute!(opts[:cache_store] || @default_store, fun)
 
-  def execute_transaction(SimpleDiskCache, _key, fun, opts),
+  def execute_transaction(SimpleDiskCache, _key, _fun, _opts),
     do: raise("SimpleDiskCache does not currently support transactions")
 
   def execute_transaction(mod, key, fun, opts) do

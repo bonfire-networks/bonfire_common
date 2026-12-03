@@ -12,7 +12,6 @@ defmodule Bonfire.Common.E do
   - **The key is not known until runtime.** `e` needs its keys written in the code, since it compiles them; a key held in a variable is `ed`'s job.
   """
 
-  require Pathex
   import Untangle
   use Arrows
 

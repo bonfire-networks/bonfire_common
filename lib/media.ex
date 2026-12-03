@@ -581,7 +581,7 @@ defmodule Bonfire.Common.Media do
     end
   end
 
-  def hide_avatars?(context, showing_within \\ nil) do
+  def hide_avatars?(context, _showing_within \\ nil) do
     # showing_within == :search or
     Settings.get([Bonfire.UI.Common.AvatarLive, :hide_avatars], false,
       context: context,

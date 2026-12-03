@@ -29,10 +29,12 @@ defmodule Bonfire.Common.SettingsGetLogTest do
 
     log =
       capture_log([level: :info], fn ->
-        Logger.info("settings_get_log_test capture marker")
-
+        # the read used what the user has stored
         assert Settings.__get__([:some_key], nil, current_user: user, otp_app: :bonfire_social) ==
                  1
+
+        # after the read, so the capture is shown to still be listening when the read is done
+        Logger.info("settings_get_log_test capture marker")
       end)
 
     # the positive first: the capture sees `info` events, so the refute below means something (a read itself no longer logs at `info`)

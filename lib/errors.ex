@@ -3,7 +3,6 @@ defmodule Bonfire.Common.Errors do
 
   import Untangle
   require Logger
-  import Bonfire.Common.Extend
   alias Bonfire.Common.Utils
   use Bonfire.Common.Config
 

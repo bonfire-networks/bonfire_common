@@ -7,7 +7,6 @@ defmodule Bonfire.Common.Text.MarkdownBenchmark do
   """
 
   alias Bonfire.Common.Text
-  alias Faker.Lorem
   alias Faker.Markdown
 
   @num_samples 100
@@ -131,7 +130,7 @@ defmodule Bonfire.Common.Text.MarkdownBenchmark do
   end
 
   # Helper function to create repeated samples
-  defp create_repeated_samples(unique_samples, target_size) do
+  defp create_repeated_samples(unique_samples, _target_size) do
     unique_samples
     |> Enum.take(5)
     |> Enum.flat_map(fn str -> List.duplicate(str, 20) end)

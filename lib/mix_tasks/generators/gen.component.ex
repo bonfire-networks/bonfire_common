@@ -26,8 +26,6 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
         extension
         |> Macro.camelize()
 
-      snake_name = Macro.underscore(extension)
-
       module_name =
         String.trim_trailing(ext_module <> "." <> module_name, "Live")
         |> Kernel.<>("Live")
