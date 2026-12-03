@@ -725,12 +725,17 @@ defmodule Bonfire.Common.Settings do
   ## Options
     * `:otp_app` - Specifies the OTP application for which to set settings. If not specified, it decides where to put it using the same logic as `get/3`.
     * `:scope` - Defines the scope for settings (e.g., `:user`, `:account`, or `:instance`). An object (such as a group) or its id needs a `current_user` that can `:configure` it, or `skip_boundary_check: true`.
+    * `:replace` - `true` to replace what is stored at `keys` rather than merge into it. Without it the value is deep-merged, and a stored map (eg. links kept as a name → address object, the config's own shape) wins over a new list. Meant for a list value (eg. a list of maps), which replaces the old one in the app config too; a map or keyword list value is replaced where it's stored, but still merges into the app config until the next restart.
 
   Note: `"__data_type__"` is reserved by `JsonSerde`, so a map key with that name in the value is dropped before storing.
   """
   def put(keys, value, opts \\ [])
 
   def put(keys, value, opts) when is_list(keys) do
+    # `opts` may be a user, a socket or a scope rather than options: normalised before it's read
+    opts = to_options(opts)
+    opts = if opts[:replace], do: replace_opts(keys, opts), else: opts
+
     # keys = Config.keys_tree(keys) # Note: doing this in set/2 instead
     # |> debug("Putting settings for")
     Enums.map_put_in(keys, drop_data_type_markers(value))
@@ -744,10 +749,49 @@ defmodule Bonfire.Common.Settings do
     |> debug("send to hooks")
     # |> maybe_to_keyword_list(true)
     # |> debug("maybe_to_keyword_list")
-    |> set_with_hooks(to_options(opts))
+    |> set_with_hooks(opts)
   end
 
   def put(key, value, opts), do: put([key], value, opts)
+
+  # `replace: true`: where the old value sits in the stored data, as `delete/2` finds it (always under the app `Config.keys_tree/1` gives, which is where it's stored)
+  defp replace_opts(keys, opts) do
+    [otp_app | key_tree] = Config.keys_tree(keys)
+
+    opts
+    |> Keyword.put(:replace_key, key_tree)
+    |> Keyword.put(:otp_app, otp_app)
+  end
+
+  # `replace: true` (see `put/3`): the old value at that key goes first, so the new one replaces it whatever its shape
+  defp drop_replaced(existing_data, opts) do
+    case opts[:replace_key] do
+      keys when is_list(keys) -> drop_at(existing_data, [opts[:otp_app] | keys])
+      _ -> existing_data
+    end
+  end
+
+  # removes the value at `keys`, walking only maps and keyword lists: where the path doesn't go on (a missing key, a string, another list), the data is left as it is and the merge overwrites it
+  defp drop_at(%{} = data, [key]), do: Map.delete(data, key)
+
+  defp drop_at(%{} = data, [key | rest]) do
+    case Map.fetch(data, key) do
+      {:ok, value} -> Map.put(data, key, drop_at(value, rest))
+      :error -> data
+    end
+  end
+
+  defp drop_at([{_, _} | _] = data, [key]) when is_atom(key) do
+    if Keyword.keyword?(data), do: Keyword.delete(data, key), else: data
+  end
+
+  defp drop_at([{_, _} | _] = data, [key | rest]) when is_atom(key) do
+    if Keyword.keyword?(data) and Keyword.has_key?(data, key),
+      do: Keyword.update!(data, key, &drop_at(&1, rest)),
+      else: data
+  end
+
+  defp drop_at(data, _keys), do: data
 
   @doc "..."
   def put_raw(keys, value, opts \\ [])
@@ -804,7 +848,7 @@ defmodule Bonfire.Common.Settings do
     |> set_with_hooks(opts)
   end
 
-  def delete(key, opts), do: put([key], opts)
+  def delete(key, opts), do: delete([key], opts)
 
   @doc """
   Sets multiple settings at once.
@@ -1144,6 +1188,31 @@ defmodule Bonfire.Common.Settings do
   defp secret_drop(map, [key]), do: Map.delete(map, key)
   defp secret_drop(map, [key | rest]), do: Map.update!(map, key, &secret_drop(&1, rest))
 
+  @doc """
+  Whether the account of `context` (an account, a user, a socket or assigns) may configure the instance: `can?(account, :configure, :instance)`, the check instance-scope settings are written with (`check_scope/2`), and the one for pages and actions that change the whole instance.
+
+  Preloads the account's admin flag first (`preload_admin: false` to skip it): the current-user query doesn't load it, and an unloaded flag reads as "not an admin" (see `Bonfire.UI.Me.Plugs.AdminRequired`).
+  """
+  def can_configure_instance?(context, opts \\ []) do
+    case current_account(context) do
+      %{} = account ->
+        account =
+          if opts[:preload_admin] != false,
+            do: repo().maybe_preload(account, :instance_admin),
+            else: account
+
+        maybe_apply(
+          Bonfire.Boundaries,
+          :can?,
+          [account, :configure, :instance, [ensure_admin_check: true]],
+          fallback_return: false
+        ) == true
+
+      _ ->
+        false
+    end
+  end
+
   def check_scope(scope \\ nil, opts) do
     current_user = current_user(opts)
     current_account = current_account(opts)
@@ -1152,15 +1221,10 @@ defmodule Bonfire.Common.Settings do
          |> debug("scope specified to set") do
       :instance ->
         # FIXME: do we need to associate each setting key to a verb? (eg. :describe)
-        # asked only for the instance scope, as an admin action: an account whose admin flag isn't loaded is an error in tests rather than a refusal
+        # asked only for the instance scope, as an admin action: an account whose admin flag isn't loaded is an error in tests rather than a refusal, so it isn't preloaded here
         is_admin_or_skip =
           e(opts, :skip_boundary_check, nil) ||
-            maybe_apply(
-              Bonfire.Boundaries,
-              :can?,
-              [current_account, :configure, :instance, [ensure_admin_check: true]],
-              fallback_return: false
-            )
+            can_configure_instance?(current_account, preload_admin: false)
 
         if is_admin_or_skip == true,
           do: {:instance, instance_scope()},
@@ -1369,6 +1433,7 @@ defmodule Bonfire.Common.Settings do
     else
       existing_data
       # |> debug("existing_data")
+      |> drop_replaced(opts)
       |> deep_merge(new_data, replace_lists: true)
       |> strip_empty_string_values(opts[:scope] == :instance)
       |> debug("do_upsert merged settings")

@@ -99,6 +99,42 @@ defmodule Bonfire.Common.URIs do
 
   def url_only?(_), do: false
 
+  @doc ~S"""
+  Whether an address an admin typed for a link is safe to save and render: a web address (`http://` or `https://`, see `url_only?/1`), or a path on this instance (`/about`, but not `//elsewhere`). Backslashes, spaces and control characters are refused: browsers read `\` as `/` and drop tabs, so `/\evil.com` would leave the instance.
+
+      iex> safe_link?("https://example.org/news")
+      true
+
+      iex> safe_link?("/about")
+      true
+
+      iex> safe_link?("//example.org")
+      false
+
+      iex> safe_link?("/\\evil.com")
+      false
+
+      iex> safe_link?("/\t/evil.com")
+      false
+
+      iex> safe_link?("http://")
+      false
+
+      iex> safe_link?("javascript:alert(1)")
+      false
+  """
+  def safe_link?(url) when is_binary(url) do
+    url = String.trim(url)
+
+    not String.match?(url, ~r/[\s\\\x00-\x1f\x7f]/u) and
+      (url_only?(url) or local_path?(url))
+  end
+
+  def safe_link?(_), do: false
+
+  defp local_path?("/" <> rest), do: not String.starts_with?(rest, "/")
+  defp local_path?(_), do: false
+
   @doc """
   Whether a free-text name (eg. of a place) looks like a web address: it has a scheme (`scheme://`), starts with `www.`, or is a single word (no spaces) containing a dot.
 
