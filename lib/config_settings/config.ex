@@ -433,10 +433,11 @@ defmodule Bonfire.Common.Config do
     Application.put_env(otp_app, key, value, persistent: true)
   end
 
-  defp keys_with_fallback(keys) when is_map(keys),
-    do: keys |> Keyword.new(keys) |> keys_with_fallback()
+  # TODO: disabled because a map tail (an improper key list like `[:parent | %{a: 1}]`) has no defined meaning yet; the clause was broken anyway, since `Keyword.new/2` takes the map as its transform function
+  # defp keys_with_fallback(keys) when is_map(keys),
+  #   do: keys |> Keyword.new(keys) |> keys_with_fallback()
 
-  defp keys_with_fallback(keys) do
+  defp keys_with_fallback(keys) when is_list(keys) do
     # see https://code.krister.ee/elixir-put_in-deep-empty-map-array/
     access_nil = fn key ->
       fn

@@ -34,6 +34,12 @@ defmodule Bonfire.Common.ConfigPutStringKeysTest do
     assert Config.get([@key, :include, :other], nil, @otp_app) == false
   end
 
+  test "a key list ending in a map has no defined meaning, so it is refused" do
+    assert_raise FunctionClauseError, fn ->
+      Config.put([@key | %{a: 1}], :v, @otp_app)
+    end
+  end
+
   test "a string key with no atom of that name is kept as it is" do
     unknown = "no_atom_" <> Integer.to_string(System.unique_integer([:positive]))
     Application.put_env(@otp_app, @key, include: %{unknown => true})

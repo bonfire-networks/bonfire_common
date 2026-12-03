@@ -1635,9 +1635,14 @@ defmodule Bonfire.Common.Settings do
     e in Ecto.ConstraintError ->
       warn(e, "ConstraintError - will next attempt to update instead")
 
-      do_fetch(uid!(scope_id))
-      |> info("fetched")
-      |> do_update(new_data)
+      case do_fetch(uid!(scope_id)) |> info("fetched") do
+        nil ->
+          # nothing stored to update: the constraint was not a duplicate but the scope itself missing
+          error(e, "Could not save settings for a scope that is not stored")
+
+        existing ->
+          do_update(existing, new_data)
+      end
   end
 
   defp do_upsert(

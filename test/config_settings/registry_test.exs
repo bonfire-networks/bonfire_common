@@ -75,6 +75,22 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
       end
     end
 
+    defmodule TestVariableKeyModule do
+      use Bonfire.Common.Settings
+
+      @settings_key :attr_keyed_setting
+      @settings_path [:ui, :attr_path]
+
+      # reads settings at keys only known at runtime, next to reads at literal and module-attribute keys
+      def testing(keys) do
+        Settings.get([:ui, :literal_key_beside_variable], 1)
+        Settings.get([@settings_key, :modularity], 1)
+        Settings.get(@settings_path ++ [:dismissed], 1)
+
+        keys |> Settings.get([], scope: :instance)
+      end
+    end
+
     setup_all do
       # rebuild from these modules even when an earlier test already built the registry from the whole app (any `Settings.set` does, to know which keys are secret), and put the whole app's back after
       ConfigSettingsRegistry.populate(test_modules())
@@ -245,6 +261,31 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :theme, :instance_theme]))
       end
 
+      test "a read at a variable key is not registered, one at a literal key is" do
+        settings_keys = ConfigSettingsRegistry.settings()
+
+        assert Map.has_key?(settings_keys, [:ui, :literal_key_beside_variable])
+
+        # reads keyed by module attributes are registered under their expanded keys
+        assert Map.has_key?(settings_keys, [:attr_keyed_setting, :modularity])
+        assert Map.has_key?(settings_keys, [:ui, :attr_path, :dismissed])
+
+        # only those reads are registered for the module, not the one at a variable key
+        assert TestVariableKeyModule.__bonfire_config_keys__()
+               |> Enum.map(& &1.keys)
+               |> Enum.sort() ==
+                 Enum.sort([
+                   [:ui, :literal_key_beside_variable],
+                   [:attr_keyed_setting, :modularity],
+                   [:ui, :attr_path, :dismissed]
+                 ])
+
+        # no registered key holds unevaluated AST
+        refute Enum.any?(Map.keys(settings_keys), fn keys ->
+                 keys |> List.wrap() |> Enum.any?(&is_tuple/1)
+               end)
+      end
+
       test "settings keys contain the right metadata" do
         settings_keys =
           ConfigSettingsRegistry.settings()
@@ -279,7 +320,8 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
           [
             TestConfigModule,
             AnotherTestConfigModule,
-            TestSettingsModule
+            TestSettingsModule,
+            TestVariableKeyModule
           ]
         }
       ]

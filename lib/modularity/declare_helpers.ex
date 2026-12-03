@@ -60,11 +60,24 @@ defmodule Bonfire.Common.Modularity.DeclareHelpers do
       name: name,
       module: module,
       app: app(module),
-      href: opts[:href] || Bonfire.Common.URIs.path(module, [], fallback: false),
+      href: opts[:href] || route_path(module),
       type: :link,
       sub_widgets:
         Enum.map(opts[:sub_links] || [], fn {name, opts} -> generate_link(name, module, opts) end)
     })
+  end
+
+  # the path of the module's own route, or nil (without a warning) for a module that has none, eg. a library extension
+  defp route_path(module) do
+    case Bonfire.Common.Utils.maybe_apply(
+           Bonfire.Web.Router.Reverse,
+           :path,
+           [Bonfire.Common.Config.endpoint_module(), module],
+           fallback_fun: fn _error, _details -> nil end
+         ) do
+      path when is_binary(path) -> Bonfire.Common.URIs.unescape_handle_prefix(path)
+      _ -> nil
+    end
   end
 
   @doc "Gets the OTP app name for a module"
