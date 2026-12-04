@@ -5,7 +5,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   Keys are normalised with `Bonfire.Common.Config.keys_tree/1` (otp_app first), as reads and writes resolve them, so `[:ui, :theme, :accent]` and `[:bonfire, :ui, :theme, :accent]` are one entry. A key is a setting (rather than config) when it is declared or read with `Settings.get`, whichever macro reads it elsewhere.
 
-  Built on first use (see `cached_data/1`), and kept in a `:persistent_term`. Declaration strings (`l("...")`) are kept untranslated, and translated when read (`declared/0`, `locate/1`, `categories/0`, `format_registry/0`), so they come back in the reader's language rather than in that of whoever built the registry.
+  Built at boot (a child in `Bonfire.Application`), or on first use when it isn't (mix tasks, a failed boot build, see `cached_data/0`), and kept in a `:persistent_term`. Declaration strings (`l("...")`) are kept untranslated, and translated when read (`declared/0`, `locate/1`, `categories/0`, `format_registry/0`), so they come back in the reader's language rather than in that of whoever built the registry.
   """
   use GenServer, restart: :transient
   use Untangle
@@ -314,15 +314,20 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def init(_) do
     populate()
     :ignore
+  rescue
+    # a failed build mustn't stop boot: `cached_data/0` builds it on first use instead
+    e ->
+      error(e, "Could not build the config/settings registry at boot")
+      :ignore
   end
 
   @doc "Access the cached data, or re-populate if not available"
-  def cached_data(modules_to_scan \\ ModuleAnalyzer.app_modules_to_scan()) do
-    :persistent_term.get(__MODULE__)
-  rescue
-    _ in ArgumentError ->
-      populate(modules_to_scan)
-      :persistent_term.get(__MODULE__)
+  def cached_data do
+    # list the modules only on a miss (`populate/0`): a default argument would list them on every read
+    case :persistent_term.get(__MODULE__, :not_built) do
+      :not_built -> populate()
+      data -> data
+    end
   end
 
   @doc "Rebuild the config/settings registry"
@@ -343,9 +348,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
-  The settings keys declared secret at a read site (`Settings.get(keys, default, type: :secret, ...)`), as a map of key, with the otp_app first, to the options of the read sites. Read from the cached registry, which is built on first use if it is not yet, so a `Settings.set` can never run before the registry knows what is secret.
+  The settings keys declared secret at a read site (`Settings.get(keys, default, type: :secret, ...)`), as a map of key, with the otp_app first, to the options of the read sites. Read from the cached registry, which is built at boot, or on first use if it is not yet, so a `Settings.set` can never run before the registry knows what is secret.
   """
-  # TODO: build the registry at boot, before the endpoint takes requests, rather than on first use: the first `Settings.set` after boot now scans every module, and a test that reads the registry gets whichever modules an earlier test's write built it from
   def secrets do
     Map.get(cached_data(), :secrets, %{})
   end
@@ -442,15 +446,56 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def localise(declaration) when is_list(declaration) do
     if Keyword.keyword?(declaration),
       do:
-        Bonfire.Common.Localise.Gettext.Helpers.localise_tree(
-          declaration,
+        declaration
+        |> Bonfire.Common.Localise.Gettext.Helpers.localise_tree(
           declaration[:declared_in],
           @localised_keys
-        ),
+        )
+        |> localise_labels(),
       else: declaration
   end
 
   def localise(other), do: other
+
+  # `labels:` texts sit under enum values, not key names, so `localise_tree/3` doesn't reach them
+  defp localise_labels(declaration) do
+    case declaration[:labels] do
+      %{} = labels ->
+        Keyword.put(
+          declaration,
+          :labels,
+          Map.new(labels, fn {value, text} ->
+            {value,
+             Bonfire.Common.Localise.Gettext.Helpers.localise_dynamic(
+               text,
+               declaration[:declared_in]
+             )}
+          end)
+        )
+
+      _ ->
+        declaration
+    end
+  end
+
+  @doc """
+  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration}` pairs, the declaration translated, sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
+
+  `entries` defaults to the registry's settings; a test passes its own (`prepare_data_for_cache/1`'s `settings`).
+  """
+  def in_category(slug, scope, entries \\ nil) when is_atom(slug) do
+    (entries || settings())
+    |> Enum.flat_map(fn {keys, entry} ->
+      declaration = entry[:declared]
+
+      if is_list(declaration) and declaration[:category] == slug and :* not in keys and
+           is_list(declaration[:scopes]) and
+           Bonfire.Common.Settings.scope_allowed?(declaration[:scopes], scope),
+         do: [{keys, localise(declaration)}],
+         else: []
+    end)
+    |> Enum.sort_by(fn {_keys, declaration} -> to_string(declaration[:name]) end)
+  end
 
   defp localise_entry(%{declared: declared} = entry), do: %{entry | declared: localise(declared)}
   defp localise_entry(entry), do: entry

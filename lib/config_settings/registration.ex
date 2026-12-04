@@ -166,6 +166,19 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
           "#{Macro.to_string(type)} is not a settings value type (see Bonfire.Common.Settings.ValueType): types are semantic, not widget names, eg. :boolean rather than :toggle"
     end
 
+    # `labels:` is a map of value to text: a settings page reads it as one (`Bonfire.UI.Common.DeclaredSettingLive.options/1`), and only a map literal keeps its `l/1` texts when the registry is built (`ConfigSettingsRegistry.localise/1`), so a list here would break the page rather than only look different
+    case Keyword.fetch(declaration, :labels) do
+      {:ok, labels} when is_list(labels) ->
+        raise CompileError,
+          file: caller.file,
+          line: caller.line,
+          description:
+            "`labels:` is a map of each value to its text, eg. `labels: %{nested: l(\"Nested\"), 3 => l(\"3 levels\")}`, not a list"
+
+      _ ->
+        :ok
+    end
+
     :ok
   end
 

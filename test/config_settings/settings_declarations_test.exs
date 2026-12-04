@@ -37,6 +37,34 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       )
     end
 
+    def layout do
+      Settings.declare_and_get(
+        [
+          category: :declared_probe_discussions,
+          name: l("Layout"),
+          scopes: [:user, :instance],
+          type: {:enum, [:nested, :flat]},
+          labels: %{nested: l("Nested threads"), flat: l("Flat")}
+        ],
+        [:declared_probe, :layout],
+        nil
+      )
+    end
+
+    def depth do
+      Settings.declare_and_get(
+        [
+          category: :declared_probe_discussions,
+          name: l("Depth"),
+          scopes: [:instance],
+          type: {:enum, [3, 4]},
+          labels: %{3 => l("3 levels"), 4 => l("4 levels")}
+        ],
+        [:declared_probe, :depth],
+        3
+      )
+    end
+
     def read do
       Config.declare_and_get(
         [name: l("Guest title"), type: :string],
@@ -136,6 +164,33 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     assert data.settings[key([:declared_probe, :internal])].hidden
   end
 
+  test "in_category lists a category's declarations that a scope may store, by name, with labels translated" do
+    settings = data().settings
+
+    assert [{layout_keys, layout}] =
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :user, settings)
+
+    assert layout_keys == key([:declared_probe, :layout])
+    assert %{nested: "Nested threads", flat: "Flat"} == layout[:labels]
+
+    # a member's account may store what a member may
+    assert [{^layout_keys, _}] =
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :account, settings)
+
+    assert ["Depth", "Layout"] ==
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance, settings)
+             |> Enum.map(fn {_keys, declaration} -> declaration[:name] end)
+
+    assert %{3 => "3 levels", 4 => "4 levels"} ==
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance, settings)
+             |> hd()
+             |> elem(1)
+             |> Keyword.get(:labels)
+
+    # a category whose keys are all instance-only lists nothing for a member
+    assert [] == ConfigSettingsRegistry.in_category(:declared_probe_branding, :user, settings)
+  end
+
   test "a read naming its otp_app is registered under that app" do
     data = data()
     assert %{declared: _} = data.settings[[:bonfire_common, :declared_probe, :in_app]]
@@ -164,6 +219,24 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
         def read,
           do: Settings.declare_and_get([type: :toggle], [:declared_probe, :widget_type], false)
+      end
+      """)
+    end
+  end
+
+  test "`labels:` written as a list is a compile error, not a page that breaks" do
+    assert_raise CompileError, ~r/labels:/, fn ->
+      Code.compile_string("""
+      defmodule Bonfire.Common.SettingsDeclarationsTest.ListLabels do
+        use Bonfire.Common.Settings
+
+        def read,
+          do:
+            Settings.declare_and_get(
+              [type: {:enum, [:on, :off]}, labels: [on: "On", off: "Off"]],
+              [:declared_probe, :list_labels],
+              nil
+            )
       end
       """)
     end
