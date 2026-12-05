@@ -115,18 +115,24 @@ if Code.ensure_loaded?(Igniter.Mix.Task) do
 
     # NOTE: copied from Igniter, TODO: PR to make public function there
     defp run_installers(igniter, igniter_task_sources, title, argv, options) do
-      igniter_task_sources
-      |> Enum.reduce(igniter, fn {name, task}, igniter ->
-        if is_nil(task) do
-          igniter = Igniter.compose_task(igniter, Mix.Tasks.Bonfire.Extension.Installer, [name])
-        else
-          igniter = Igniter.compose_task(igniter, task, argv)
-        end
+      igniter
+      |> compose_installers(igniter_task_sources, argv)
+      |> Igniter.do_or_dry_run(Keyword.put(options, :title, title))
+    end
+
+    @doc "Composes each extension's installer task (or the default installer, for an extension without its own) into the igniter."
+    def compose_installers(igniter, igniter_task_sources, argv) do
+      Enum.reduce(igniter_task_sources, igniter, fn {name, task}, igniter ->
+        igniter =
+          if is_nil(task) do
+            Igniter.compose_task(igniter, Mix.Tasks.Bonfire.Extension.Installer, [name])
+          else
+            Igniter.compose_task(igniter, task, argv)
+          end
 
         Mix.shell().info("`#{name}.install` #{IO.ANSI.green()}✔#{IO.ANSI.reset()}")
         igniter
       end)
-      |> Igniter.do_or_dry_run(Keyword.put(options, :title, title))
     end
   end
 end

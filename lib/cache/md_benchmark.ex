@@ -11,9 +11,9 @@ defmodule Bonfire.Common.Text.MarkdownBenchmark do
 
   @num_samples 100
   #  3 means 30% of items will be repeated more frequently
-  @repeat_percent 1
+  # @repeat_percent 1
   # 0.7 means 70% chance of picking from frequent items
-  @frequent_item_probability 0.8
+  # @frequent_item_probability 0.8
 
   def run do
     run_benchmarks()

@@ -4,7 +4,8 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
 
   @shortdoc "Generates docs for your app and *all* of its deps"
   @recursive true
-  @root Bonfire.Common.Config.get(:root_path)
+  # TODO: removed because `:root_path` is only set in runtime config, so this compile-time read was always nil
+  # @root Bonfire.Common.Config.get(:root_path)
 
   @moduledoc """
   Generates docs for your app and *all* of its deps
@@ -92,11 +93,14 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
 
   defp readme_path(_, _), do: []
 
+  @doc "The directory relative dep paths are expanded against: the configured root, else the current directory. Read at run time, as `:root_path` is only set by the runtime config."
+  def root_path, do: Bonfire.Common.Config.get(:root_path) || File.cwd!()
+
   defp dep_path(dep) do
     path =
       if is_list(dep) && dep[:path],
         do: dep[:path],
-        else: (Mix.Project.deps_path() <> "/#{dep_name(dep)}") |> Path.expand(@root)
+        else: (Mix.Project.deps_path() <> "/#{dep_name(dep)}") |> Path.expand(root_path())
 
     path_if_exists(path)
   end

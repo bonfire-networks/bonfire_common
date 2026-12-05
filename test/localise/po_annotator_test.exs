@@ -78,6 +78,32 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
     assert length(String.split(log, "an entry was not found")) - 1 == 1
   end
 
+  # a string drifts a few lines whenever the code above it changes, until the next `gettext.extract`: that is no reason to call it missing
+  test "finds a string whose line moved since the .po was extracted", %{
+    domain: domain,
+    po_file: po_file
+  } do
+    log =
+      ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+        POAnnotator.patch_async("Annotator probe", domain, "lib/probe.ex", 4, @url_host, "/moved")
+        :ok = POAnnotator.flush()
+      end)
+
+    refute log =~ "an entry was not found"
+    assert File.read!(po_file) =~ "#. URLs: #{@url_host}/moved"
+  end
+
+  test "still reports a string that is in another file only", %{domain: domain, po_file: po_file} do
+    log =
+      ExUnit.CaptureLog.capture_log([level: :warning], fn ->
+        POAnnotator.patch_async("Annotator probe", domain, "lib/other.ex", 1, @url_host, "/other")
+        :ok = POAnnotator.flush()
+      end)
+
+    assert log =~ "an entry was not found"
+    refute File.read!(po_file) =~ "#. URLs:"
+  end
+
   test "flush with nothing pending is a no-op", %{po_file: po_file} do
     assert :ok = POAnnotator.flush()
     refute File.read!(po_file) =~ "#. URLs:"
@@ -211,6 +237,40 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
     msgid "Annotator probe"
     msgstr ""
     """)
+  end
+
+  # a timer write that leaves the file in `dirty_files` makes every later write rewrite the `.po` again
+  test "the timer write takes the file out of the dirty files" do
+    tmp_dir = Path.join(System.tmp_dir!(), "po_annotator_#{System.unique_integer([:positive])}")
+    File.mkdir_p!(tmp_dir)
+    on_exit(fn -> File.rm_rf(tmp_dir) end)
+
+    pot_file = Path.join(tmp_dir, "dirty.po")
+    other_file = Path.join(tmp_dir, "other.po")
+    messages = %Expo.Messages{messages: [], headers: []}
+
+    {:ok, state} = POAnnotator.init(%{})
+
+    state = %{
+      state
+      | parsed_cache: %{pot_file => messages, other_file => messages},
+        dirty_files: MapSet.new([pot_file, other_file]),
+        pending_writes: %{pot_file => make_ref(), other_file => make_ref()}
+    }
+
+    assert {:noreply, new_state} = POAnnotator.handle_info({:write_file, pot_file}, state)
+
+    refute MapSet.member?(new_state.dirty_files, pot_file)
+    assert MapSet.member?(new_state.dirty_files, other_file)
+    refute Map.has_key?(new_state.pending_writes, pot_file)
+    assert Map.has_key?(new_state.pending_writes, other_file)
+
+    # the write itself runs in a task
+    Enum.find(1..50, fn _ ->
+      File.exists?(pot_file) || (Process.sleep(20) && false)
+    end)
+
+    assert File.exists?(pot_file)
   end
 
   defp urls_of(%Expo.Messages{messages: [message]}) do

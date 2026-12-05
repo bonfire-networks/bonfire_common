@@ -380,15 +380,16 @@ defmodule Bonfire.Common.TriggerCI do
     |> String.replace(~r/\/$/, "")
   end
 
-  defp extract_repo_info(path) do
-    case String.split(String.trim(path, "/"), "/") do
-      [owner, repo_name | _] when owner != "" and repo_name != "" ->
-        # Remove .git suffix if present
-        clean_repo_name = String.replace_suffix(repo_name, ".git", "")
-        {:ok, {owner, clean_repo_name}}
-
-      _ ->
-        {:error, "Invalid repository path: #{path}"}
-    end
-  end
+  # TODO: unused, parsed an owner and repo name out of a repository path
+  # defp extract_repo_info(path) do
+  #   case String.split(String.trim(path, "/"), "/") do
+  #     [owner, repo_name | _] when owner != "" and repo_name != "" ->
+  #       # Remove .git suffix if present
+  #       clean_repo_name = String.replace_suffix(repo_name, ".git", "")
+  #       {:ok, {owner, clean_repo_name}}
+  #
+  #     _ ->
+  #       {:error, "Invalid repository path: #{path}"}
+  #   end
+  # end
 end

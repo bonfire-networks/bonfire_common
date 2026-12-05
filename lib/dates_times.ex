@@ -363,32 +363,33 @@ defmodule Bonfire.Common.DatesTimes do
       date_from_pointer(string)
       |> to_date()
     else
-      case string
-           |> String.trim("/")
-           |> Date.from_iso8601() do
-        {:ok, datetime, 0} ->
-          datetime
+      trimmed = String.trim(string, "/")
 
-        other ->
-          if Regex.match?(~r/^\d{4}-\d{1,2}-\d{1,2}$/, string) do
-            # Parse non-standard format dates
-            [year_str, month_str, day_str] = String.split(string, "-")
-            year = String.to_integer(year_str)
-            month = String.to_integer(month_str)
-            day = String.to_integer(day_str)
+      with {:error, _} <- Date.from_iso8601(trimmed),
+           # a datetime string: its date in UTC, like a `DateTime` gives
+           {:error, other} <- DateTime.from_iso8601(trimmed) do
+        if Regex.match?(~r/^\d{4}-\d{1,2}-\d{1,2}$/, string) do
+          # Parse non-standard format dates
+          [year_str, month_str, day_str] = String.split(string, "-")
+          year = String.to_integer(year_str)
+          month = String.to_integer(month_str)
+          day = String.to_integer(day_str)
 
-            case Date.new(year, month, day) do
-              {:ok, date} ->
-                date
+          case Date.new(year, month, day) do
+            {:ok, date} ->
+              date
 
-              error ->
-                error(error, "Invalid date format")
-                nil
-            end
-          else
-            error(other, "Unsupported date format")
-            nil
+            error ->
+              error(error, "Invalid date format")
+              nil
           end
+        else
+          error(other, "Unsupported date format")
+          nil
+        end
+      else
+        {:ok, %Date{} = date} -> date
+        {:ok, %DateTime{} = date_time, _offset} -> DateTime.to_date(date_time)
       end
     end
   end
@@ -499,9 +500,13 @@ defmodule Bonfire.Common.DatesTimes do
       > generate_ulid("2050-01-31")
       "01J3KJZZ00X1EXD6TZYD3PPDR6"  # Example output
   """
-  def generate_ulid(timestamp) when is_integer(timestamp) and timestamp > 281_474_976_710_655 do
-    warn(timestamp, "tried to go too far into the future, defaulting to the year 2038")
-    Needle.UID.generate(281_474_976_710_655)
+  def generate_ulid(timestamp) when is_integer(timestamp) and timestamp > @max_unix_time do
+    warn(
+      timestamp,
+      "time is beyond the latest a ULID can hold (year 10889), using that limit instead"
+    )
+
+    Needle.UID.generate(@max_unix_time)
   end
 
   def generate_ulid(timestamp) when is_integer(timestamp) and timestamp < 0 do
@@ -514,10 +519,11 @@ defmodule Bonfire.Common.DatesTimes do
     |> Needle.UID.generate()
   end
 
-  def generate_ulid(%DateTime{year: year} = date_time) when year > 2037 do
-    warn(date_time, "tried to go too far into the future, defaulting to the year 2038")
-    Needle.UID.generate(281_474_976_710_655)
-  end
+  # TODO: removed because ULID time is 48 bits of milliseconds, which reaches year 10889 (not 2038); the integer clauses above already clamp at that real limit
+  # def generate_ulid(%DateTime{year: year} = date_time) when year > 2037 do
+  #   warn(date_time, "tried to go too far into the future, defaulting to the year 2038")
+  #   Needle.UID.generate(281_474_976_710_655)
+  # end
 
   def generate_ulid(%DateTime{} = date_time) do
     date_time

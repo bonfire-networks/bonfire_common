@@ -34,13 +34,14 @@ defmodule Bonfire.Common.Settings do
   alias Bonfire.Common.Settings.ValueType
   use Bonfire.Common.Config
 
+  @missing_user_hint "You should pass a current_user and/or current_account (with settings assoc preloaded) in `opts` depending on what scope of Settings you want for OTP app"
+
   # Disabled: load hooks are declared by modules implementing `Bonfire.Common.SettingsHookModule` now, not accumulated here at compile time (this module cannot name the extensions that own the settings).
   # Accumulate hook paths at compile time
   # Module.register_attribute(__MODULE__, :hook_paths, accumulate: true)
 
   @doc """
   Get settings value for a config key (optionally from a specific OTP app or Bonfire extension)
-
   These two calls have the same result (i.e. specifying a module as the first key will add the OTP app of that module as the first key):
   `get([:bonfire_me, Bonfire.Me.Users])`
   `get(Bonfire.Me.Users)`
@@ -48,9 +49,7 @@ defmodule Bonfire.Common.Settings do
   Same with these two (i.e. not specifying a module or app as the first key will default to the main OTP app):
   `get([:random_atom, :sub_key])`
   `get([:bonfire, :random_atom, :sub_key])`
-  """
 
-  @doc """
   Retrieves the setting value for a given config key or nested key path.
 
   As explained above, this function checks settings in the following order:
@@ -466,7 +465,7 @@ defmodule Bonfire.Common.Settings do
   defp the_otp_app(module_or_otp_app),
     do: Extend.maybe_extension_loaded!(module_or_otp_app) || Config.top_level_otp_app()
 
-  defp get_for_ext(module_or_otp_app, opts \\ []) do
+  defp get_for_ext(module_or_otp_app, opts) do
     if e(opts, :one_scope_only, false) do
       the_otp_app(module_or_otp_app)
       |> fetch_one_scope(opts)
@@ -475,10 +474,8 @@ defmodule Bonfire.Common.Settings do
     end
   end
 
-  @doc """
-  Get all config keys/values for a Bonfire extension or OTP app
-  """
-  defp get_merged_ext(module_or_otp_app, opts \\ []) do
+  # Get all config keys/values for a Bonfire extension or OTP app
+  defp get_merged_ext(module_or_otp_app, opts) do
     the_otp_app(module_or_otp_app)
     |> fetch_all_scopes(opts)
     |> deep_merge_reduce()
@@ -505,23 +502,31 @@ defmodule Bonfire.Common.Settings do
     current_account = current_account(opts)
     current_account_id = id(current_account) || current_account_id(opts)
     scope = e(opts, :scope, nil) || if is_atom(opts), do: opts
-    scope_id = id(scope)
+    scope_id = if scope != :instance, do: id(scope)
     # debug(current_user, "current_user")
     # debug(current_account, "current_account")
 
-    if (scope != :instance and not is_map(current_user) and not is_map(current_account) and
-          not is_map(scope)) or
-         (is_struct(current_user) and Map.has_key?(current_user, :settings) and
-            not Ecto.assoc_loaded?(current_user.settings)) or
-         (is_struct(current_account) and Map.has_key?(current_account, :settings) and
-            not Ecto.assoc_loaded?(current_account.settings)) do
-      notice(
-        otp_app,
-        "You should pass a current_user and/or current_account (with settings assoc preloaded) in `opts` depending on what scope of Settings you want for OTP app",
-        trace_limit: 7
-      )
+    no_struct? =
+      scope != :instance and not is_map(current_user) and not is_map(current_account) and
+        not is_map(scope)
 
-      # debug(opts)
+    unloaded_settings? =
+      (is_struct(current_user) and Map.has_key?(current_user, :settings) and
+         not Ecto.assoc_loaded?(current_user.settings)) or
+        (is_struct(current_account) and Map.has_key?(current_account, :settings) and
+           not Ecto.assoc_loaded?(current_account.settings))
+
+    cond do
+      # a signed-in user the settings can't be read for: only its id (or its settings not loaded) was passed
+      unloaded_settings? or (no_struct? and (current_user_id || current_account_id)) ->
+        notice(otp_app, @missing_user_hint, trace_limit: 7)
+
+      # no user, account or id at all (a guest, a background job): nothing is missing, there are just no personal settings to read
+      no_struct? ->
+        debug(otp_app, @missing_user_hint)
+
+      true ->
+        :ok
     end
 
     #  |> debug()
@@ -529,14 +534,14 @@ defmodule Bonfire.Common.Settings do
        Config.get_all(otp_app)
      ] ++
        [
-         if(current_account_id,
+         if(current_account,
            do:
              maybe_fetch(current_account, opts)
              |> settings_data_for_app(otp_app)
          )
        ] ++
        [
-         if(current_user_id,
+         if(current_user,
            do:
              maybe_fetch(current_user, opts)
              |> settings_data_for_app(otp_app)
@@ -559,30 +564,61 @@ defmodule Bonfire.Common.Settings do
 
   defp fetch_one_scope(otp_app, opts) do
     # debug(opts, "opts")
-    current_user = current_user(opts)
-    current_account = current_account(opts)
     scope = e(opts, :scope, nil)
 
     cond do
+      scope == :instance ->
+        instance_scope_settings(otp_app, opts)
+
       is_map(scope) ->
         maybe_fetch(scope, opts)
         |> settings_data_for_app(otp_app)
 
-      not is_nil(current_user) ->
-        debug("for user")
-
-        maybe_fetch(current_user, opts)
-        |> settings_data_for_app(otp_app)
-
-      not is_nil(current_account) ->
-        debug("for account")
-
-        maybe_fetch(current_account, opts)
+      # an ID as scope: fetched with `preload: true`, else `maybe_fetch/2` flags the caller
+      is_binary(scope) ->
+        maybe_fetch(scope, opts)
         |> settings_data_for_app(otp_app)
 
       true ->
-        debug("for instance")
-        instance_scope_settings(otp_app, opts)
+        fetch_one_user_or_account_scope(otp_app, opts)
+    end
+  end
+
+  defp fetch_one_user_or_account_scope(otp_app, opts) do
+    case current_user(opts) do
+      nil ->
+        # the account is only looked up when there is no user
+        case current_account(opts) do
+          nil ->
+            case current_user_id(opts) || current_account_id(opts) do
+              nil ->
+                debug(otp_app, "No user or account provided in opts, using instance settings")
+                instance_scope_settings(otp_app, opts)
+
+              id ->
+                # with `preload: true` their settings can still be fetched by id, at the cost of one more query
+                if e(opts, :preload, nil) do
+                  maybe_fetch(id, opts) |> settings_data_for_app(otp_app)
+                else
+                  # flags the caller (raises in test): it should pass the user or account with its settings
+                  err(otp_app, @missing_user_hint)
+
+                  instance_scope_settings(otp_app, opts)
+                end
+            end
+
+          current_account ->
+            debug("Fetching settings for current account")
+
+            maybe_fetch(current_account, opts)
+            |> settings_data_for_app(otp_app)
+        end
+
+      current_user ->
+        debug("Fetching settings for current user")
+
+        maybe_fetch(current_user, opts)
+        |> settings_data_for_app(otp_app)
     end
 
     # |> debug("config/settings for #{inspect(otp_app)}")
@@ -669,25 +705,29 @@ defmodule Bonfire.Common.Settings do
     |> Bonfire.Common.SettingsHookModule.apply_hooks()
   end
 
-  defp maybe_fetch(scope, opts \\ [])
+  # defp maybe_fetch(scope, opts)
 
   defp maybe_fetch({_scope, scoped} = _scope_tuple, opts) do
     maybe_fetch(scoped, opts)
   end
 
   defp maybe_fetch(scope_id, opts) when is_binary(scope_id) do
-    if e(opts, :preload, nil) do
-      do_fetch(scope_id)
-      # |> debug("fetched")
-    else
-      if !e(opts, :preload, nil),
-        do:
-          warn(
-            scope_id,
-            "cannot lookup Settings since an ID was provided as scope instead of an object with Settings preloaded"
-          )
+    cond do
+      e(opts, :preload, nil) ->
+        do_fetch(scope_id)
 
-      nil
+      # reached from `maybe_fetch/2` with a scope object whose settings aren't loaded: `maybe_warn_not_fetched/2` reports that, the caller didn't pass an ID
+      e(opts, :recursing, nil) ->
+        nil
+
+      true ->
+        # flags the caller (raises in test): it passed an ID as scope
+        err(
+          scope_id,
+          "cannot lookup Settings since an ID was provided as scope instead of an object with Settings preloaded"
+        )
+
+        nil
     end
   end
 
@@ -710,16 +750,17 @@ defmodule Bonfire.Common.Settings do
       scope_id ->
         settings =
           case scope do
+            # with `preload: true` a nil fetch means the object has no settings stored yet (eg. a new user), not that the caller forgot to load them
             %{settings: %Ecto.Association.NotLoaded{}} ->
               maybe_fetch(scope_id, opts ++ [recursing: true]) ||
-                maybe_warn_not_fetched(scope, opts[:recursing])
+                maybe_warn_not_fetched(scope, opts[:recursing] || opts[:preload])
 
             %{settings: settings} ->
               settings
 
             _ ->
               maybe_fetch(scope_id, opts ++ [recursing: true]) ||
-                maybe_warn_not_fetched(scope, opts[:recursing])
+                maybe_warn_not_fetched(scope, opts[:recursing] || opts[:preload])
           end
 
         # Logs nothing. This used to pipe the settings into `info/2`, which printed the user's whole settings struct on every `Settings.get`: where the log level is `info` that costs more the more the user has stored (eg. a long list of keywords), many times per page.
@@ -735,15 +776,14 @@ defmodule Bonfire.Common.Settings do
     nil
   end
 
-  if Config.env() != :test do
-    defp maybe_warn_not_fetched(scope, nil) do
-      warn(
-        Types.object_type(scope),
-        "cannot lookup Settings since they aren't preloaded in scoped object"
-      )
+  # flags the caller (raises in test): it should pass the scope object with its settings loaded, or `preload: true`
+  defp maybe_warn_not_fetched(scope, nil) do
+    err(
+      Types.object_type(scope),
+      "cannot lookup Settings since they aren't preloaded in scoped object"
+    )
 
-      nil
-    end
+    nil
   end
 
   defp maybe_warn_not_fetched(_, _), do: nil
@@ -1227,7 +1267,7 @@ defmodule Bonfire.Common.Settings do
 
   @doc "Whether the user or account of `context` (a socket, assigns or opts) holds `verbs` on the instance permission list (an instance admin holds them all): the check a declared key's `access:` verbs are asked with, on a write and where settings are listed (`Bonfire.Common.ConfigSettingsRegistry.search/3`). `false`, `nil` or `[]` grant nothing, as in `Bonfire.UI.Me.InstanceSettings`."
   def instance_granted?(context, verbs),
-    do: instance_granted?(current_account(context), current_user(context), verbs)
+    do: instance_granted?(current_account_or_id(context), current_user(context), verbs)
 
   defp instance_granted?(_account, _user, verbs) when verbs in [nil, false, []], do: false
   defp instance_granted?(nil, nil, _verbs), do: false
@@ -1577,7 +1617,7 @@ defmodule Bonfire.Common.Settings do
   # What a write's scope (an atom or its text, an account, user or other object, or an id) names, before any permission check: `{kind, target, own?}` (`own?` when it's the current user's or account's own), `:invalid`, or `nil` when there's nothing to write for (no scope, no user, no account). Shared by `check_scope/2` and `scope_kind/2`, so the checks on declared keys go by the same scope as the write.
   defp resolve_scope(scope, opts) do
     current_user = current_user(opts)
-    current_account = current_account(opts)
+    current_account = current_account_or_id(opts)
 
     case maybe_to_atom(scope) |> debug("scope specified to set") do
       :instance ->

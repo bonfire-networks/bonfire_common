@@ -196,31 +196,33 @@ defmodule Bonfire.Common.AntiSpam.Akismet do
 
   # defp user_details(_), do: {:error, :user_not_found}
 
-  @spec submit_spam(AkismetComment.t() | :error) ::
-          :ok | {:error, atom()} | {:error, HTTPoison.Response.t()}
-  defp submit_spam(%AkismetComment{} = comment) do
-    comment
-    |> tap(fn comment ->
-      info(comment, "Submitting content to Akismet as spam")
-    end)
-    |> Exkismet.submit_spam(key: api_key())
-    |> log_response()
-  end
+  # TODO: unused, only referenced from the commented-out pipelines above (reporting a missed spam to Akismet)
+  # @spec submit_spam(AkismetComment.t() | :error) ::
+  #         :ok | {:error, atom()} | {:error, HTTPoison.Response.t()}
+  # defp submit_spam(%AkismetComment{} = comment) do
+  #   comment
+  #   |> tap(fn comment ->
+  #     info(comment, "Submitting content to Akismet as spam")
+  #   end)
+  #   |> Exkismet.submit_spam(key: api_key())
+  #   |> log_response()
+  # end
+  #
+  # defp submit_spam({:error, err}), do: {:error, err}
 
-  defp submit_spam({:error, err}), do: {:error, err}
-
-  @spec submit_ham(AkismetComment.t() | :error) ::
-          :ok | {:error, atom()} | {:error, HTTPoison.Response.t()}
-  defp submit_ham(%AkismetComment{} = comment) do
-    comment
-    |> tap(fn comment ->
-      info(comment, "Submitting content to Akismet as ham")
-    end)
-    |> Exkismet.submit_ham(key: api_key())
-    |> log_response()
-  end
-
-  defp submit_ham({:error, err}), do: {:error, err}
+  # TODO: unused, only referenced from the commented-out pipelines above (reporting a false positive to Akismet)
+  # @spec submit_ham(AkismetComment.t() | :error) ::
+  #         :ok | {:error, atom()} | {:error, HTTPoison.Response.t()}
+  # defp submit_ham(%AkismetComment{} = comment) do
+  #   comment
+  #   |> tap(fn comment ->
+  #     info(comment, "Submitting content to Akismet as ham")
+  #   end)
+  #   |> Exkismet.submit_ham(key: api_key())
+  #   |> log_response()
+  # end
+  #
+  # defp submit_ham({:error, err}), do: {:error, err}
 
   @spec homepage() :: String.t()
   defp homepage do
@@ -234,6 +236,7 @@ defmodule Bonfire.Common.AntiSpam.Akismet do
   @impl Provider
   def ready?, do: not is_nil(api_key())
 
-  defp log_response(res),
-    do: tap(res, fn res -> debug(res, "Return from Akismet is") end)
+  # TODO: unused, only submit_spam and submit_ham (commented out) logged through it
+  # defp log_response(res),
+  #   do: tap(res, fn res -> debug(res, "Return from Akismet is") end)
 end

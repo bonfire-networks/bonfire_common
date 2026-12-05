@@ -437,7 +437,7 @@ defmodule Bonfire.Common.URIs do
     |> do_fallback(0, opts)
   end
 
-  defp do_fallback(args, id_at \\ 0, opts) do
+  defp do_fallback(args, id_at, opts) do
     # debug(args, id_at)
     debug(args, "path_fallback")
 
@@ -500,7 +500,8 @@ defmodule Bonfire.Common.URIs do
   defp path_id(%{__struct__: schema, name: tag}, _opts) when schema == Bonfire.Tag.Hashtag,
     do: tag
 
-  defp path_id(%{character: %{username: username}}, _opts) when is_binary(username), do: username
+  # TODO: duplicate of the `path_id(%{character: %{username: username}}, _opts)` clause above
+  # defp path_id(%{character: %{username: username}}, _opts) when is_binary(username), do: username
 
   defp path_id(%{__struct__: %{id: id} = schema, character: _character} = obj, opts)
        when schema != Needle.Pointer do
@@ -949,7 +950,6 @@ defmodule Bonfire.Common.URIs do
     end
   end
 
-  @doc "Return the homepage URL (as string) of the local instance"
   @doc """
   Normalizes local AP (ActivityPub) links in user content to their in-app equivalents, based on format.
 
@@ -1054,6 +1054,7 @@ defmodule Bonfire.Common.URIs do
   def localise_ap_path("/pub/objects/" <> rest), do: "/discussion/" <> rest
   def localise_ap_path(path), do: path
 
+  @doc "Return the homepage URL (as string) of the local instance"
   def base_url(conn_or_socket_or_uri \\ nil)
 
   def base_url(%{host: host, port: 80}) when is_binary(host),

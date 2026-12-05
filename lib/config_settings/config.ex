@@ -230,9 +230,13 @@ defmodule Bonfire.Common.Config do
     ProcessTree.get(keys, default: default)
   end
 
-  defp get_config([key], default, otp_app), do: get_config(key, default, otp_app)
+  @doc false
+  # the plain read of the app env: no process tree, no settings, no secrets
+  def get_config(keys_or_key, default, otp_app)
 
-  defp get_config([parent_key | keys], default, otp_app) do
+  def get_config([key], default, otp_app), do: get_config(key, default, otp_app)
+
+  def get_config([parent_key | keys], default, otp_app) do
     # debug("get [#{inspect parent_key}, #{inspect keys}] from #{otp_app} or default to #{inspect default}")
     case otp_app
          |> app_get_env(parent_key)
@@ -245,7 +249,7 @@ defmodule Bonfire.Common.Config do
     end
   end
 
-  defp get_config(key, default, otp_app) do
+  def get_config(key, default, otp_app) do
     app_get_env(otp_app, key, default)
   end
 
@@ -389,7 +393,7 @@ defmodule Bonfire.Common.Config do
     put_env(otp_app, key, value)
   end
 
-  defp do_put_tree(k, v, otp_app, opts \\ [])
+  # defp do_put_tree(k, v, otp_app, opts)
 
   defp do_put_tree(parent_keys, tree, otp_app, opts) when is_list(tree) do
     # NOTE: `Keyword.keyword?([])` is `true`, so an empty list would otherwise be treated as a
@@ -433,10 +437,54 @@ defmodule Bonfire.Common.Config do
     put(k, v, otp_app)
   end
 
-  defp put_env(otp_app, key, value) do
+  @doc false
+  def put_env(otp_app, key, value) do
     # debug(value, "#{inspect otp_app}: #{inspect key}")
     Application.put_env(otp_app, key, value, persistent: true)
   end
+
+  @doc false
+  # puts `value` at `[parent | keys]` of the app env, as nested maps (any key, not only atoms), creating the missing levels. Read it back with `get_config/3`. A level that holds something else than a map is replaced by one.
+  def put_nested(otp_app, [parent | keys], value) do
+    put_env(otp_app, parent, do_put_nested(get_config(parent, nil, otp_app), keys, value))
+  end
+
+  defp do_put_nested(_existing, [], value), do: value
+
+  defp do_put_nested(%{} = map, [key | rest], value) when not is_struct(map),
+    do: Map.put(map, key, do_put_nested(Map.get(map, key), rest, value))
+
+  defp do_put_nested(_other, [key | rest], value),
+    do: %{key => do_put_nested(nil, rest, value)}
+
+  @doc false
+  # the counterpart of `put_nested/3`: removes what is at `[parent | keys]`, and the levels left empty above it
+  def delete_nested(otp_app, [parent]),
+    do: Application.delete_env(otp_app, parent, persistent: true)
+
+  def delete_nested(otp_app, [parent | keys]) do
+    case do_delete_nested(get_config(parent, nil, otp_app), keys) do
+      empty when empty == %{} -> Application.delete_env(otp_app, parent, persistent: true)
+      tree -> put_env(otp_app, parent, tree)
+    end
+  end
+
+  defp do_delete_nested(%{} = map, [key]) when not is_struct(map), do: Map.delete(map, key)
+
+  defp do_delete_nested(%{} = map, [key | rest]) when not is_struct(map) do
+    case Map.fetch(map, key) do
+      {:ok, child} ->
+        case do_delete_nested(child, rest) do
+          empty when empty == %{} -> Map.delete(map, key)
+          updated -> Map.put(map, key, updated)
+        end
+
+      :error ->
+        map
+    end
+  end
+
+  defp do_delete_nested(other, _keys), do: other
 
   # TODO: disabled because a map tail (an improper key list like `[:parent | %{a: 1}]`) has no defined meaning yet; the clause was broken anyway, since `Keyword.new/2` takes the map as its transform function
   # defp keys_with_fallback(keys) when is_map(keys),

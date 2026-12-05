@@ -422,10 +422,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   defp drift_warnings(_keys, _entry), do: []
 
-  @doc """
-  Find all registered keys from modules.
-  """
-  defp find_registered_keys(modules \\ ModuleAnalyzer.app_modules_to_scan()) do
+  # Find all registered keys from modules.
+  defp find_registered_keys(modules) do
     # Filter for modules that called get
     modules_with_keys =
       ModuleAnalyzer.filter_modules(
@@ -823,7 +821,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   # Common AST processing logic shared between evaluate_ast and simplified_ast
-  defp process_ast(ast, opts \\ []) do
+  defp process_ast(ast, opts) do
     processor = opts[:processor] || (& &1)
     env = opts[:env]
     on_error = opts[:on_error] || (&format_ast/1)
@@ -1120,9 +1118,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  @doc """
-  Process keys for registration to make them more human-readable.
-  """
+  # Process keys for registration to make them more human-readable.
   defp format_ast(keys) do
     keys
     |> Extend.prettify_ast()
@@ -1165,14 +1161,15 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  defp imported?(env, split, name, arity) do
-    mod = Module.concat(split)
-
-    Enum.any?(env.functions, fn {imported_mod, funs} ->
-      mod == imported_mod &&
-        Enum.any?(funs, fn {fun_name, fun_arity} ->
-          fun_name == name and fun_arity == arity
-        end)
-    end)
-  end
+  # TODO: unused, checked whether a function was imported into the env when resolving a call to its module
+  # defp imported?(env, split, name, arity) do
+  #   mod = Module.concat(split)
+  #
+  #   Enum.any?(env.functions, fn {imported_mod, funs} ->
+  #     mod == imported_mod &&
+  #       Enum.any?(funs, fn {fun_name, fun_arity} ->
+  #         fun_name == name and fun_arity == arity
+  #       end)
+  #   end)
+  # end
 end

@@ -201,9 +201,9 @@ defmodule Bonfire.Common.Errors do
   defp debug_log_with_banner(
          msg,
          exception,
-         exception_banner \\ nil,
-         stacktrace \\ nil,
-         msg_text \\ nil
+         exception_banner,
+         stacktrace,
+         msg_text
        ) do
     msg_text = msg_text || error_msg(msg)
     formatted_stacktrace = format_stacktrace(stacktrace, [])

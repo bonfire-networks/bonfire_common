@@ -302,7 +302,7 @@ defmodule Bonfire.Common.Cache do
     "#{String.trim_leading(Atom.to_string(module), "Elixir.")}.#{fun}(#{args_to_string(args)})"
   end
 
-  defp do_maybe_apply_cached(module \\ nil, fun, args, opts) do
+  defp do_maybe_apply_cached(module, fun, args, opts) do
     # debug(opts)
     key = Keyword.fetch!(opts, :cache_key)
     expire = opts[:expire] || @default_cache_ttl
@@ -526,7 +526,7 @@ defmodule Bonfire.Common.Cache do
 
   defp remove_list_brackets(other), do: other
 
-  defp maybe_apply_or_fun(module, fun, args, opts \\ [])
+  # defp maybe_apply_or_fun(module, fun, args, opts)
 
   defp maybe_apply_or_fun(module, fun, args, opts)
        when not is_nil(module) and is_atom(fun) and is_list(args) do
