@@ -12,7 +12,6 @@ defmodule Bonfire.Common.ModuleAnalyzer do
   use Untangle
   alias Bonfire.Common.Utils
   use Bonfire.Common.Config
-  alias Bonfire.Common.Enums
   alias Bonfire.Common.Extend
 
   @code_path_key {__MODULE__, :scanned_code_path}

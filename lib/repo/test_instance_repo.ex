@@ -14,8 +14,6 @@ defmodule Bonfire.Common.TestInstanceRepo do
         Bonfire.Common.Config.__get__(:otp_app) || :bonfire_common,
     adapter: Ecto.Adapters.Postgres
 
-  require Logger
-
   def default_repo, do: Config.get!(:repo_module)
   def default_endpoint, do: Config.get!(:endpoint_module)
 

@@ -547,7 +547,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     end)
   end
 
-  defp add_pr_contributors_to_issues(org, issues, issue_numbers) do
+  defp add_pr_contributors_to_issues(org, issues, _issue_numbers) do
     # Use GitHub resource API to get timeline connections for each issue
     issues
     |> Enum.map(fn issue ->
@@ -985,7 +985,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
       message = e(commit, "message", "")
       message |> String.split("\n") |> List.first() |> String.trim()
     end)
-    |> Enum.map(fn {title, commit_group} ->
+    |> Enum.map(fn {_title, commit_group} ->
       case commit_group do
         [single_commit] ->
           # Single commit, return as-is
@@ -1057,9 +1057,6 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
         issue_number = e(issue, "number", nil)
         if issue_number, do: Map.put(acc, issue_number, issue), else: acc
       end)
-
-    # Updated set of all known issue numbers
-    all_known_issue_numbers = MapSet.new(Map.keys(enhanced_issue_lookup))
 
     commits
     |> Enum.reduce([], fn commit, acc ->
@@ -1718,7 +1715,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
   end
 
   # Title categorization using pattern matching where possible - now returns emojis
-  defp categorize_by_title(title_lower, item_type, label_set) do
+  defp categorize_by_title(title_lower, item_type, _label_set) do
     case title_lower do
       # Direct pattern matching for common prefixes
       "bug" <> _ ->
@@ -2186,7 +2183,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     end
   end
 
-  defp format_labels_for_display(labels, item_type, computed_category \\ nil) do
+  defp format_labels_for_display(_labels, _item_type, computed_category \\ nil) do
     # Since computed_category now contains emojis directly, just use the first one
     case computed_category do
       [emoji] when is_binary(emoji) ->

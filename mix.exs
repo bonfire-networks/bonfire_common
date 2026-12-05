@@ -29,7 +29,8 @@ defmodule Bonfire.Common.MixProject do
             {:sentry, "~> 14.0", optional: true},
             {:dataloader, "~> 2.0", optional: true},
             {:floki, ">= 0.0.0", optional: true},
-            {:versioce, "~> 2.0.0", only: :dev},
+            # optional: a dep's own deps are read in its :prod env, where `only: [:dev, :test]` drops it and bonfire_common compiles before versioce; the app declares it for dev and test
+            {:versioce, "~> 2.0.0", optional: true},
             {:repatch, "~> 1.5", only: :test},
             {:emote,
               "~> 0.1",

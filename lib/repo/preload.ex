@@ -538,7 +538,7 @@ defmodule Bonfire.Common.Repo.Preload do
   defp calculate_path_depth(object, path) do
     path
     |> Enum.with_index()
-    |> Enum.reduce_while(0, fn {key, index}, acc ->
+    |> Enum.reduce_while(0, fn {_key, index}, acc ->
       partial_path = Enum.take(path, index + 1)
 
       case get_in(object, partial_path) do
@@ -615,7 +615,7 @@ defmodule Bonfire.Common.Repo.Preload do
   end
 
   def maybe_preloads_per_schema(
-        %Pointer{table_id: table_id} = object,
+        %Pointer{} = object,
         preload_schema,
         opts
       )

@@ -35,7 +35,6 @@ defmodule Bonfire.Common.Utils do
   alias Bonfire.Common
   # import Common.Config, only: [repo: 0]
   use Untangle
-  require Logger
   use Common.E
   # alias Common.Text
   alias Common.Opts
@@ -85,7 +84,7 @@ defmodule Bonfire.Common.Utils do
     end
   end
 
-  defmacro __localise__(opts \\ []) do
+  defmacro __localise__(_opts \\ []) do
     quote do
       # localisation
       use Gettext, backend: Bonfire.Common.Localise.Gettext
@@ -403,8 +402,8 @@ defmodule Bonfire.Common.Utils do
   end
 
   defp fail_auth(reason) do
-    if Extend.module_exists?(Bonfire.Fail.Auth),
-      do: raise(Bonfire.Fail.Auth, reason),
+    if fail_module = Extend.maybe_module(Bonfire.Fail.Auth),
+      do: raise(fail_module, reason),
       else: raise(to_string(reason))
   end
 
@@ -877,7 +876,7 @@ defmodule Bonfire.Common.Utils do
     fallback_return
   end
 
-  def apply_error(error, args, opts) do
+  def apply_error(error, _args, _opts) do
     {:error, error}
   end
 

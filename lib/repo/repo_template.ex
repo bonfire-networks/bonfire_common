@@ -628,8 +628,8 @@ defmodule Bonfire.Common.RepoTemplate do
       defp handle_postgrex_exception(
              %{postgres: %{code: :undefined_file} = pg},
              _,
-             nil,
-             fallback
+             fallback,
+             _
            ) do
         error(
           pg,

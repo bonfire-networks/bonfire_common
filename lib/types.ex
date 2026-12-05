@@ -9,7 +9,6 @@ defmodule Bonfire.Common.Types do
   alias Bonfire.Common.Utils
   alias Bonfire.Common.Cache
   alias Bonfire.Common.Enums
-  alias Bonfire.Common.Extend
   alias Bonfire.Common.Text
 
   @doc """

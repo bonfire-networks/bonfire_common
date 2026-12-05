@@ -4,7 +4,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   Shared functionality for registering configuration and settings keys at compile time.
   """
   use Untangle
-  alias Bonfire.Common.Extend
 
   @doc """
   Create a registration map based on the specified order of keys.

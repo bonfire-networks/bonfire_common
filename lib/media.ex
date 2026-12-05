@@ -79,7 +79,7 @@ defmodule Bonfire.Common.Media do
 
   def media_url(%{media_type: media_type, path: url} = _media)
       when media_type in @external and is_binary(url) do
-    if String.contains?(url || "", "://") do
+    if String.contains?(url, "://") do
       url
     else
       "http://#{url}"
@@ -581,7 +581,7 @@ defmodule Bonfire.Common.Media do
     end
   end
 
-  def hide_avatars?(context, showing_within \\ nil) do
+  def hide_avatars?(context, _showing_within \\ nil) do
     # showing_within == :search or
     Settings.get([Bonfire.UI.Common.AvatarLive, :hide_avatars], false,
       context: context,

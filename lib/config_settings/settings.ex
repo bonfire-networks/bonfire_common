@@ -722,7 +722,7 @@ defmodule Bonfire.Common.Settings do
                 maybe_warn_not_fetched(scope, opts[:recursing])
           end
 
-        # Logs the scope id only. This used to pipe the settings into `info/2`, which printed the user's whole settings struct on every `Settings.get`: where the log level is `info` that costs more the more the user has stored (eg. a long list of keywords), many times per page.
+        # Logs nothing. This used to pipe the settings into `info/2`, which printed the user's whole settings struct on every `Settings.get`: where the log level is `info` that costs more the more the user has stored (eg. a long list of keywords), many times per page.
         # |> info("settings maybe_fetched for #{scope_id}")
         # info(scope_id, "settings maybe_fetched for")
 
@@ -1635,8 +1635,8 @@ defmodule Bonfire.Common.Settings do
   end
 
   defp fail(reason) do
-    if Extend.module_exists?(Bonfire.Fail),
-      do: raise(Bonfire.Fail, reason),
+    if fail_module = Extend.maybe_module(Bonfire.Fail),
+      do: raise(fail_module, reason),
       else: raise(inspect(reason))
   end
 

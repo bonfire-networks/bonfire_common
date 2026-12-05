@@ -14,9 +14,7 @@ defmodule Bonfire.Common.ExtensionBehaviour do
   """
   use GenServer, restart: :transient
   use Untangle
-  alias Bonfire.Common.Utils
   use Bonfire.Common.Config
-  alias Bonfire.Common.Cache
   alias Bonfire.Common.Enums
   alias Bonfire.Common.Extend
   alias Bonfire.Common.ModuleAnalyzer
