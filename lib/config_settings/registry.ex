@@ -19,14 +19,16 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   @localised_keys [:name, :description, :keywords]
 
-  # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category); an undeclared key is listed, not a failure, and so is default drift
+  # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category, a category with no way up to a root); an undeclared key is listed, not a failure, and so is default drift
   @strict_warnings [
     :duplicate_declaration,
     :declared_and_hidden,
     :invalid_declaration,
     :unknown_type,
     :wildcard_first_segment,
-    :duplicate_category
+    :duplicate_category,
+    :category_cycle,
+    :unknown_parent
   ]
 
   @doc """
@@ -49,16 +51,133 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       |> Enum.map(fn {key, entry} -> {key, Map.delete(entry, :declarations)} end)
       |> Enum.split_with(fn {_, entry} -> entry.kind == :settings end)
 
+    categories = categories_from(category_entries)
+    category_tree = category_tree_from(categories, entries)
+
     %{
+      # tells one build from the next, for what is derived from a build and kept apart (`search_index/1`)
+      stamp: System.unique_integer([:positive]),
       config: Map.new(config),
       settings: Map.new(settings),
       secrets: secrets_from(entries),
       tracked: tracked_from(entries),
       declared: declared_from(entries),
-      categories: categories_from(category_entries),
-      warnings: warnings_from(entries, category_entries)
+      categories: categories,
+      category_tree: category_tree,
+      search_docs: search_docs_from(entries, categories, category_tree),
+      warnings: warnings_from(entries, category_entries, category_tree)
     }
   end
+
+  # The categories as a tree, by slug: each with its `parent:`, its `path:` from the root down to itself, and its `children:`. A category that declarations name but nobody declares is a root. A category whose parent nobody declares, or whose parents come back to it, has no way up to a root, so its `path:` is `nil` (both are warnings, see `category_tree_warnings/2`). Worked out once here, so that a page, a nav or a search reads a path or the children with one lookup.
+  defp category_tree_from(categories, entries) do
+    named =
+      for {_keys, %{declared: [_ | _] = declared}} <- entries,
+          slug = declared[:category],
+          is_atom(slug),
+          do: slug
+
+    slugs = Enum.uniq(Map.keys(categories) ++ named)
+    parents = Map.new(slugs, &{&1, opt(categories[&1], :parent)})
+    children = Enum.group_by(slugs, &parents[&1])
+
+    Map.new(slugs, fn slug ->
+      {slug,
+       %{
+         parent: parents[slug],
+         path: category_path(slug, parents, []),
+         children: children |> Map.get(slug, []) |> Enum.sort()
+       }}
+    end)
+  end
+
+  # from the root down to `slug`, or `nil` when the way up meets a parent nobody declares or a category already passed
+  defp category_path(slug, parents, below) do
+    cond do
+      slug in below -> nil
+      not Map.has_key?(parents, slug) -> nil
+      is_nil(parents[slug]) -> [slug | below]
+      true -> category_path(parents[slug], parents, [slug | below])
+    end
+  end
+
+  # whether going up from `slug` comes back to it
+  defp category_in_cycle?(slug, tree) do
+    Stream.unfold({tree[slug][:parent], []}, fn
+      {nil, _seen} ->
+        nil
+
+      {parent, seen} ->
+        if parent in seen, do: nil, else: {parent, {tree[parent][:parent], [parent | seen]}}
+    end)
+    |> Enum.member?(slug)
+  end
+
+  # The declared settings as documents to search, by the scope they may be stored at, with the categories that hold them. A document keeps what doesn't depend on who reads it: the strings are untranslated (`search_index/1` translates them, once per language), and `verbs:` are the instance permissions of which one is enough to see it (to change it, or to read it).
+  defp search_docs_from(entries, categories, category_tree) do
+    settings =
+      for {keys, %{declared: [_ | _] = declared}} <- entries,
+          is_list(keys),
+          :* not in keys,
+          is_list(declared[:scopes]) do
+        %{
+          kind: :setting,
+          keys: keys,
+          category: declared[:category],
+          path: category_tree[declared[:category]][:path],
+          declared_in: declared[:declared_in],
+          name: declared[:name],
+          description: declared[:description],
+          keywords: declared[:keywords],
+          key_text: keys |> Enum.map_join(" ", &to_string/1) |> String.downcase(),
+          verbs: declared |> access_verbs() |> Enum.uniq(),
+          scopes: declared[:scopes]
+        }
+      end
+
+    Map.new([:user, :account, :instance], fn scope ->
+      in_scope =
+        settings
+        |> Enum.filter(&Bonfire.Common.Settings.scope_allowed?(&1.scopes, scope))
+        |> Enum.map(&Map.delete(&1, :scopes))
+
+      {scope, in_scope ++ category_docs(in_scope, categories, category_tree)}
+    end)
+  end
+
+  # the verbs to change a key at instance scope (`:configure` when it names none, as `Bonfire.Common.Settings` checks a write), then those to read it, if it names any
+  defp access_verbs(declared) do
+    access = if is_list(declared[:access]), do: declared[:access], else: []
+
+    [Keyword.get(access, :edit, :configure), Keyword.get(access, :read, false)]
+    |> Enum.reject(&(&1 in [nil, false, []]))
+  end
+
+  # one document per category that holds one of `settings`, itself or in a category under it: seen by whoever may see one of those settings
+  defp category_docs(settings, categories, category_tree) do
+    settings
+    |> Enum.flat_map(fn doc -> Enum.map(doc.path || [], &{&1, doc.verbs}) end)
+    |> Enum.group_by(fn {slug, _verbs} -> slug end, fn {_slug, verbs} -> verbs end)
+    |> Enum.map(fn {slug, verbs} ->
+      declaration = Map.get(categories, slug, [])
+
+      %{
+        kind: :category,
+        keys: nil,
+        category: slug,
+        path: category_tree[slug].path,
+        declared_in: declaration[:declared_in],
+        name: declaration[:name] || default_category_name(slug),
+        description: declaration[:description],
+        keywords: declaration[:keywords],
+        key_text: to_string(slug),
+        verbs: verbs |> Enum.concat() |> Enum.uniq()
+      }
+    end)
+  end
+
+  defp default_category_name(slug),
+    do: slug |> to_string() |> String.replace("_", " ") |> String.capitalize()
 
   # The keys read with `track_overrides: true` at any of their read sites, by key, each with the options of its read sites (as for `secrets_from/1`).
   defp tracked_from(entries), do: with_option_at_any_site(entries, :track_overrides, true)
@@ -224,7 +343,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  defp warnings_from(entries, category_entries) do
+  defp warnings_from(entries, category_entries, category_tree) do
     key_warnings =
       Enum.flat_map(entries, fn {keys, entry} ->
         declaration_warnings(keys, entry) ++ drift_warnings(keys, entry)
@@ -238,7 +357,32 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         %{kind: :duplicate_category, keys: slug, at: Enum.map(entries, &at(&1.env))}
       end)
 
-    key_warnings ++ category_warnings
+    key_warnings ++ category_warnings ++ category_tree_warnings(category_tree, category_entries)
+  end
+
+  # a category with no way up to a root: its parents come back to it (`:category_cycle`), or it names a parent nobody declares (`:unknown_parent`)
+  defp category_tree_warnings(category_tree, category_entries) do
+    at = fn slug ->
+      category_entries
+      |> Enum.filter(&(evaluate(&1.keys, &1.env) == [slug]))
+      |> Enum.map(&at(&1.env))
+    end
+
+    Enum.flat_map(category_tree, fn {slug, %{parent: parent}} ->
+      cond do
+        is_nil(parent) ->
+          []
+
+        not Map.has_key?(category_tree, parent) ->
+          [%{kind: :unknown_parent, keys: [slug], parent: parent, at: at.(slug)}]
+
+        category_in_cycle?(slug, category_tree) ->
+          [%{kind: :category_cycle, keys: [slug], at: at.(slug)}]
+
+        true ->
+          []
+      end
+    end)
   end
 
   defp declaration_warnings(_keys, %{declarations: []}), do: []
@@ -420,7 +564,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp all_entries, do: Map.merge(config(), settings())
 
   @doc """
-  What the registry found wrong when it was built: each a map with `kind:` (`:duplicate_declaration`, `:declared_and_hidden`, `:invalid_declaration`, `:unknown_type`, `:wildcard_first_segment`, `:duplicate_category`, `:default_drift`), the `keys:` and where (`at:`). Stored with the registry and counted, not logged.
+  What the registry found wrong when it was built: each a map with `kind:` (`:duplicate_declaration`, `:declared_and_hidden`, `:invalid_declaration`, `:unknown_type`, `:wildcard_first_segment`, `:duplicate_category`, `:category_cycle`, `:unknown_parent`, `:default_drift`), the `keys:` and where (`at:`). Stored with the registry and counted, not logged.
   """
   def warnings, do: Map.get(cached_data(), :warnings, [])
 
@@ -436,9 +580,11 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   @doc "A category's declaration, translated: the declared one, or for a category only named by declarations, a `name:` made from it."
   def category(slug) when is_atom(slug) do
-    Map.get(categories(), slug) ||
-      [name: slug |> to_string() |> String.replace("_", " ") |> String.capitalize()]
+    Map.get(categories(), slug) || [name: default_category_name(slug)]
   end
+
+  @doc "The categories as a tree, by slug: each a map with its `parent:`, its `path:` (the slugs from the root down to itself, or `nil` when it has no way up to a root) and its `children:`. Built with the registry."
+  def category_tree, do: Map.get(cached_data(), :category_tree, %{})
 
   @doc """
   Translates a declaration's display strings (`name:`, `description:`, `keywords:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
@@ -496,6 +642,147 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end)
     |> Enum.sort_by(fn {_keys, declaration} -> to_string(declaration[:name]) end)
   end
+
+  @doc """
+  The declared settings, and the categories that hold them, that match `term` and may be stored at `scope` (`:user`, `:account` or `:instance`), best match first.
+
+      search("nest", :user)
+      #=> [%{kind: :setting, keys: [:bonfire, :ui, :thread, :max_visual_depth], name: "Max nesting depth", description: "...", category: :discussions, category_path: [discussions: "Discussions"], declared_in: Bonfire.UI.Social.ThreadBranchLive}]
+
+  A result matches when every word of `term` is part of its name, keywords, description or key path, whatever the case. Results whose name matches come first, then keywords, then description, then key path, and by name within each. A category's result has `kind: :category` and no `keys:`. `category_path:` is the result's categories from the root down, each with its name, or `nil` when it has none. Strings are in the reader's language. A blank term gives `[]`.
+
+  At `:instance` scope a result is kept only when the viewer holds one of the permissions that change or read it. Options:
+
+    * `current_user:` and `current_account:` (or a `context:` holding them) - the viewer, asked with `Bonfire.Common.Settings.instance_granted?/2`. With no viewer, nothing is found.
+    * `granted:` - a function of the verbs that answers for the viewer instead, for a caller that already knows.
+    * `skip_boundary_check: true` - keep everything, for a caller that has checked already.
+    * `data:` - a registry build to search instead of the cached one (`prepare_data_for_cache/1`, for tests); it is translated on each call.
+
+  The cached registry's documents are translated once per language and kept (`search_index/1`), so a search translates nothing and reads no declaration.
+  """
+  def search(term, scope, opts \\ [])
+      when is_binary(term) and scope in [:user, :account, :instance] do
+    case term |> fold() |> String.split() do
+      [] ->
+        []
+
+      words ->
+        opts[:data]
+        |> search_index()
+        |> Map.get(scope, [])
+        |> matching(words)
+        |> visible(scope, opts)
+        |> Enum.map(&Map.drop(&1, [:text, :fields, :verbs, :key_text, :path, :keywords]))
+    end
+  end
+
+  # how the texts to match, and the term, are made comparable
+  defp fold(text), do: text |> to_string() |> String.downcase()
+
+  # The documents of every scope, translated for the current language, each with its texts ready to match. For the cached registry they are kept in a `:persistent_term` per language, with the stamp of the build they were made from: translating is the expensive part of a search, and a rebuilt registry (in dev) gets a new stamp.
+  defp search_index(nil) do
+    data = cached_data()
+    key = {__MODULE__, :search, Bonfire.Common.Localise.get_locale_id()}
+    stamp = Map.get(data, :stamp)
+
+    case :persistent_term.get(key, nil) do
+      {^stamp, index} ->
+        index
+
+      _ ->
+        index = search_index(data)
+        :persistent_term.put(key, {stamp, index})
+        index
+    end
+  end
+
+  defp search_index(%{} = data) do
+    categories = Map.get(data, :categories, %{})
+
+    category_names =
+      data
+      |> Map.get(:category_tree, %{})
+      |> Map.new(fn {slug, _} ->
+        {slug, localise(Map.get(categories, slug, []))[:name] || default_category_name(slug)}
+      end)
+
+    data
+    |> Map.get(:search_docs, %{})
+    |> Map.new(fn {scope, docs} ->
+      {scope, Enum.map(docs, &search_doc(&1, category_names))}
+    end)
+  end
+
+  defp search_doc(doc, category_names) do
+    translated =
+      localise(
+        name: doc.name,
+        description: doc.description,
+        keywords: doc.keywords,
+        declared_in: doc.declared_in
+      )
+
+    # in the order a match ranks
+    fields = [
+      fold(translated[:name]),
+      translated[:keywords] |> List.wrap() |> Enum.join(" ") |> fold(),
+      fold(translated[:description]),
+      doc.key_text
+    ]
+
+    Map.merge(doc, %{
+      name: translated[:name],
+      description: translated[:description],
+      category_path: if(doc.path, do: Enum.map(doc.path, &{&1, category_names[&1]})),
+      fields: fields,
+      # one text to look for a word in: only a document that matches has its fields looked at, for its rank
+      text: Enum.join(fields, "\n")
+    })
+  end
+
+  defp matching(docs, words) do
+    docs
+    |> Enum.flat_map(fn doc ->
+      if Enum.all?(words, &found?(doc.text, &1)),
+        do: [{rank(doc.fields, words), to_string(doc.name), doc}],
+        else: []
+    end)
+    |> Enum.sort_by(fn {rank, name, _doc} -> {rank, name} end)
+    |> Enum.map(fn {_rank, _name, doc} -> doc end)
+  end
+
+  defp found?(text, word), do: :binary.match(text, word) != :nomatch
+
+  # the first field that any word is found in
+  defp rank(fields, words) do
+    words
+    |> Enum.map(fn word -> Enum.find_index(fields, &found?(&1, word)) end)
+    |> Enum.min()
+  end
+
+  defp visible(docs, :instance, opts) do
+    if opts[:skip_boundary_check] == true do
+      docs
+    else
+      granted? = opts[:granted] || (&Bonfire.Common.Settings.instance_granted?(opts, &1))
+
+      # each distinct verbs is asked once per search
+      {kept, _answers} =
+        Enum.flat_map_reduce(docs, %{}, fn doc, answers ->
+          {seen?, answers} =
+            Enum.reduce_while(doc.verbs, {false, answers}, fn verbs, {_, answers} ->
+              answers = Map.put_new_lazy(answers, verbs, fn -> granted?.(verbs) == true end)
+              if answers[verbs], do: {:halt, {true, answers}}, else: {:cont, {false, answers}}
+            end)
+
+          {if(seen?, do: [doc], else: []), answers}
+        end)
+
+      kept
+    end
+  end
+
+  defp visible(docs, _scope, _opts), do: docs
 
   defp localise_entry(%{declared: declared} = entry), do: %{entry | declared: localise(declared)}
   defp localise_entry(entry), do: entry

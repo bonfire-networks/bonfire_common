@@ -223,7 +223,9 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
       assert {:ok, _} = put_instance(@mediated, "spam")
       blocker = instance_user(:block)
 
-      assert {:error, message} = Settings.delete(@mediated, scope: :instance, current_user: blocker)
+      assert {:error, message} =
+               Settings.delete(@mediated, scope: :instance, current_user: blocker)
+
       assert message =~ "Report reasons"
       assert stored(@mediated) == "spam"
     end

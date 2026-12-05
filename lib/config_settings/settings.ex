@@ -135,7 +135,7 @@ defmodule Bonfire.Common.Settings do
   end
 
   @doc """
-  Declares a settings category, the placement that declarations name with `category:`: `declare_settings_category(:branding, name: l("Branding"), description: l("..."))`. Call it in the module body. A category that declarations name but nobody declares gets a label made from its name (see `Bonfire.Common.ConfigSettingsRegistry.category/1`).
+  Declares a settings category, the placement that declarations name with `category:`: `declare_settings_category(:branding, name: l("Branding"), description: l("..."))`. Call it in the module body. `parent:` names the category it sits under (`declare_settings_category(:thread_sorting, name: l("Sorting"), parent: :discussions)`), which makes the categories a tree (`Bonfire.Common.ConfigSettingsRegistry.category_tree/0`); a category with no `parent:` is a root. A category that declarations name but nobody declares gets a label made from its name (see `Bonfire.Common.ConfigSettingsRegistry.category/1`).
   """
   defmacro declare_settings_category(slug, declaration) do
     Bonfire.Common.ConfigSettingsRegistration.register_declaration_only(
@@ -1197,8 +1197,11 @@ defmodule Bonfire.Common.Settings do
 
   defp access_refused(declaration, keys, access_opts, granted) do
     case granted?(access_opts, edit_verbs(declaration), granted) do
-      {true, granted} -> {[], granted}
-      {false, granted} -> {[{keys, declaration, l("needs a permission you don't have to change")}], granted}
+      {true, granted} ->
+        {[], granted}
+
+      {false, granted} ->
+        {[{keys, declaration, l("needs a permission you don't have to change")}], granted}
     end
   end
 
@@ -1222,8 +1225,8 @@ defmodule Bonfire.Common.Settings do
     end
   end
 
-  # whether the user or account of `context` holds `verbs` on the instance permission list (an instance admin holds them all). `false`, `nil` or `[]` grant nothing, as in `Bonfire.UI.Me.InstanceSettings`
-  defp instance_granted?(context, verbs),
+  @doc "Whether the user or account of `context` (a socket, assigns or opts) holds `verbs` on the instance permission list (an instance admin holds them all): the check a declared key's `access:` verbs are asked with, on a write and where settings are listed (`Bonfire.Common.ConfigSettingsRegistry.search/3`). `false`, `nil` or `[]` grant nothing, as in `Bonfire.UI.Me.InstanceSettings`."
+  def instance_granted?(context, verbs),
     do: instance_granted?(current_account(context), current_user(context), verbs)
 
   defp instance_granted?(_account, _user, verbs) when verbs in [nil, false, []], do: false
