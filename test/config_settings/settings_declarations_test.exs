@@ -242,6 +242,33 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
+  test "`access:` in a wrong shape is a compile error, not a save refused at runtime" do
+    for access <- [
+          "[view: :mediate]",
+          ~s([read: "mediate"]),
+          ":mediate",
+          "[edit: [:configure, false]]",
+          # nobody, admins included, could change the key
+          "[edit: false, read: :mediate]"
+        ] do
+      assert_raise CompileError, ~r/access:/, fn ->
+        Code.compile_string("""
+        defmodule Bonfire.Common.SettingsDeclarationsTest.BadAccess do
+          use Bonfire.Common.Settings
+
+          def read,
+            do:
+              Settings.declare_and_get(
+                [scopes: [:instance], access: #{access}],
+                [:declared_probe, :bad_access],
+                nil
+              )
+        end
+        """)
+      end
+    end
+  end
+
   test "a declaration in a module that only requires Settings is a compile error, not lost" do
     assert_raise CompileError, ~r/use Bonfire.Common.Settings/, fn ->
       Code.compile_string("""

@@ -14,6 +14,8 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
   @title [:bonfire_common, :declared_write_probe, :title]
   @links [:bonfire_common, :declared_write_probe, :links]
   @widget [:bonfire_common, :declared_write_probe, :include, :*]
+  @mediated [:bonfire_common, :declared_write_probe, :report_reasons]
+  @undeclared [:bonfire_common, :declared_write_probe, :not_declared]
   # as the app's own settings are written: no app first, so `Config.keys_tree/1` puts it in front
   @app_secret [:declared_write_probe_ui, :api_key]
   @secret_value "sk_live_the_value_that_must_not_be_stored"
@@ -29,7 +31,13 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
           type: {:enum, ~w(minimal logo_left masthead)}
         ],
         @title => [name: "Guest title", type: :string],
-        @links => [name: "Links", type: {:list, :link}, max: 2]
+        @links => [name: "Links", type: {:list, :link}, max: 2],
+        @mediated => [
+          name: "Report reasons",
+          scopes: [:instance],
+          type: :string,
+          access: [edit: :mediate, read: :mediate]
+        ]
       },
       wildcards: [{@widget, [type: :boolean, scopes: [:user, :instance]]}]
     }
@@ -154,6 +162,81 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
   test "a secret is encrypted when the write leaves out its app" do
     assert {:ok, _} = put_instance(@app_secret, @secret_value)
     refute Jason.encode!(stored_json()) =~ @secret_value
+  end
+
+  describe "per-setting access at instance scope" do
+    # a user in a custom instance role granted only `verb` (or none), with their account's admin flag loaded, as `Bonfire.Me.InstanceSettingsAdminCheckTest` makes one
+    defp instance_user(verb) do
+      account = Bonfire.Me.Fake.fake_account!()
+      user = Bonfire.Me.Fake.fake_user!(account)
+      user = if verb, do: Bonfire.Me.Fake.instance_role!(user, verb), else: user
+
+      account =
+        Bonfire.Common.Repo.get!(Bonfire.Data.Identity.Account, account.id)
+        |> Bonfire.Common.Repo.preload(:instance_admin)
+
+      Map.put(user, :account, account)
+    end
+
+    defp put_as(user, keys, value, opts \\ []),
+      do: Settings.put(keys, value, [scope: :instance, current_user: user] ++ opts)
+
+    test "a role holding a key's edit: verb saves it without :configure" do
+      mediator = instance_user(:mediate)
+
+      assert {:ok, _} = put_as(mediator, @mediated, "spam, harassment")
+      assert stored(@mediated) == "spam, harassment"
+    end
+
+    test "the same role is refused on an undeclared key, which still needs :configure" do
+      mediator = instance_user(:mediate)
+
+      assert_raise Bonfire.Fail, fn -> put_as(mediator, @undeclared, "x") end
+      assert stored(@undeclared) == nil
+
+      # a declared key with no `access:` is `[edit: :configure]`
+      assert {:error, message} = put_as(mediator, @header, "masthead")
+      assert message =~ "Header layout"
+      assert stored(@header) == nil
+    end
+
+    test "a write mixing the key with an undeclared one is refused whole" do
+      mediator = instance_user(:mediate)
+
+      assert_raise Bonfire.Fail, fn ->
+        Settings.set(
+          %{
+            bonfire_common: %{
+              declared_write_probe: %{report_reasons: "spam", not_declared: "x"}
+            }
+          },
+          scope: :instance,
+          current_user: mediator
+        )
+      end
+
+      assert stored(@mediated) == nil
+      assert stored(@undeclared) == nil
+    end
+
+    test "a removal is refused without the key's edit: verb" do
+      assert {:ok, _} = put_instance(@mediated, "spam")
+      blocker = instance_user(:block)
+
+      assert {:error, message} = Settings.delete(@mediated, scope: :instance, current_user: blocker)
+      assert message =~ "Report reasons"
+      assert stored(@mediated) == "spam"
+    end
+
+    test "a caller's own access_checked: is ignored" do
+      nobody = instance_user(nil)
+
+      assert_raise Bonfire.Fail, fn -> put_as(nobody, @undeclared, "x", access_checked: true) end
+      assert stored(@undeclared) == nil
+
+      assert {:error, _} = put_as(nobody, @mediated, "spam", access_checked: true)
+      assert stored(@mediated) == nil
+    end
   end
 
   defp atom_keys(%{} = map),

@@ -986,10 +986,14 @@ defmodule Bonfire.Common.Settings do
   #
   # Every write (`put`, `put_raw`, `set`, `delete`, the settings forms) comes through here, so this is where declared keys are cast and checked and secrets encrypted: before any write hook below runs its side effects, so that a refused write changes nothing. The write hooks see the values cast but not encrypted, as before.
   defp set_with_hooks(attrs, opts) do
-    with {:ok, attrs, replace_keys} <- check_declared(attrs, opts),
+    # only `check_declared/2` may say every key's access was checked, which `check_scope/2` needs at instance scope: a caller's own `:access_checked` is dropped
+    opts = Keyword.delete(opts, :access_checked)
+
+    with {:ok, attrs, replace_keys, access_checked?} <- check_declared(attrs, opts),
          {:ok, encrypted} <- encrypt_secrets(attrs) do
       # nothing else sets `:replace_keys`
       opts = if replace_keys != [], do: Keyword.put(opts, :replace_keys, replace_keys), else: opts
+      opts = if access_checked?, do: Keyword.put(opts, :access_checked, true), else: opts
 
       result = do_set_with_hooks(encrypted, opts)
 
@@ -1095,35 +1099,71 @@ defmodule Bonfire.Common.Settings do
   end
 
   # Casts the value of each declared key in the write to its declared `type:`, and checks the scope it's written at against its `scopes:` (see `declare_and_get/4`). One refused value refuses the whole write, with a message naming each refused key. Also returns the keys whose type replaces what is stored rather than merging into it (a list), for `do_upsert/4`.
+  #
+  # At instance scope (without `skip_boundary_check`) it also checks access key by key: a declared key needs its `access:` `edit:` verb, `:configure` when it declares none, and any undeclared key in the write needs `:configure`. A declared key refused is an error naming it; a write with an undeclared key refused is left unmarked, so `check_scope/2` refuses it as before. The last element says whether every key passed, the only way `check_scope/2` lets an instance write through.
   defp check_declared(%{} = attrs, opts) do
-    if ConfigSettingsRegistry.any_declared?() do
-      kind = scope_kind(attrs, opts)
+    kind = scope_kind(attrs, opts)
+    access_opts = access_opts(kind, opts)
+    match = declaration_match()
 
-      {:ok, checked, {errors, replace_keys}} =
-        walk_settings(attrs, {[], []}, &ConfigSettingsRegistry.declaration/1, fn
-          declaration, value, _path, keys, {errors, replace} ->
-            {value, new_errors, new_replace} = check_value(declaration, value, keys, kind)
-            {:ok, value, {new_errors ++ errors, new_replace ++ replace}}
-        end)
+    {:ok, checked, {errors, replace_keys, granted}} =
+      walk_settings(attrs, {[], [], %{}}, match, fn
+        declaration, value, _path, keys, {errors, replace, granted} ->
+          {value, new_errors, new_replace, granted} =
+            check_declared_value(declaration, value, keys, kind, access_opts, granted)
 
-      case errors do
-        [] ->
-          {:ok, checked, replace_keys}
+          {:ok, value, {new_errors ++ errors, new_replace ++ replace, granted}}
+      end)
 
-        _ ->
-          {:error,
-           errors
-           |> Enum.reverse()
-           |> Enum.map_join("; ", fn {keys, declaration, reason} ->
-             "#{ConfigSettingsRegistry.localise(declaration)[:name] || inspect(keys)}: #{reason}"
-           end)}
-      end
-    else
-      {:ok, attrs, []}
+    case errors do
+      [] ->
+        {:ok, checked, replace_keys, access_checked?(attrs, match, access_opts, granted)}
+
+      _ ->
+        {:error,
+         errors
+         |> Enum.reverse()
+         |> Enum.map_join("; ", fn {keys, declaration, reason} ->
+           "#{ConfigSettingsRegistry.localise(declaration)[:name] || inspect(keys)}: #{reason}"
+         end)}
     end
   end
 
-  defp check_declared(attrs, _opts), do: {:ok, attrs, []}
+  # not a map of settings: nothing to walk, so an instance write needs `:configure`
+  defp check_declared(attrs, opts) do
+    access_opts = access_opts(scope_kind(%{}, opts), opts)
+    {:ok, attrs, [], not is_nil(access_opts) and instance_granted?(access_opts, :configure)}
+  end
+
+  # the write's opts when its access is checked key by key (an instance write without `skip_boundary_check`), `nil` otherwise
+  defp access_opts(:instance, opts), do: if(e(opts, :skip_boundary_check, nil) != true, do: opts)
+  defp access_opts(_kind, _opts), do: nil
+
+  # how a key path finds its declaration; with none declared, every key is undeclared
+  defp declaration_match do
+    if ConfigSettingsRegistry.any_declared?(),
+      do: &ConfigSettingsRegistry.declaration/1,
+      else: fn _ -> nil end
+  end
+
+  defp check_declared_value(declaration, value, keys, kind, access_opts, granted) do
+    case access_refused(declaration, keys, access_opts, granted) do
+      {[], granted} ->
+        {value, errors, replace} = check_value(declaration, value, keys, kind)
+        {value, errors, replace, granted}
+
+      {refused, granted} ->
+        {value, refused, [], granted}
+    end
+  end
+
+  # whether a write whose declared keys all passed may also go through for its undeclared values: they need `:configure`
+  defp access_checked?(_attrs, _match, nil, _granted), do: false
+
+  defp access_checked?(attrs, match, access_opts, granted),
+    do:
+      not undeclared_settings?(attrs, match) or
+        elem(granted?(access_opts, :configure, granted), 0)
 
   # `scopes:` is a list: `scope:` or a single atom is a compile error where written literally, and a registry warning (`:invalid_declaration`) where only evaluation shows it
   defp check_value(declaration, value, keys, kind) do
@@ -1152,10 +1192,85 @@ defmodule Bonfire.Common.Settings do
     end
   end
 
-  # `nil` when the write has no scope to decide (no user nor account): `check_scope/2` refuses it anyway. An account is the owner of its users, so a setting declared for `:user` may be set for the account too.
-  defp scope_allowed?(_scopes, nil), do: true
-  defp scope_allowed?(scopes, :account), do: :account in scopes or :user in scopes
-  defp scope_allowed?(scopes, kind), do: kind in scopes
+  # a declared key the write's user may not change at instance scope (`access_opts` is `nil` when access isn't checked), with the answers asked so far: checked before `check_value/4`, whose removals are never refused, since removing a value changes it too
+  defp access_refused(_declaration, _keys, nil, granted), do: {[], granted}
+
+  defp access_refused(declaration, keys, access_opts, granted) do
+    case granted?(access_opts, edit_verbs(declaration), granted) do
+      {true, granted} -> {[], granted}
+      {false, granted} -> {[{keys, declaration, l("needs a permission you don't have to change")}], granted}
+    end
+  end
+
+  # asks `instance_granted?/2` once per distinct verbs in a write, since each ask may load the account's admin flag (`ensure_admin_check: true`)
+  defp granted?(access_opts, verbs, granted) do
+    case Map.fetch(granted, verbs) do
+      {:ok, answer} ->
+        {answer, granted}
+
+      :error ->
+        answer = instance_granted?(access_opts, verbs)
+        {answer, Map.put(granted, verbs, answer)}
+    end
+  end
+
+  # the verbs a declaration asks to change its key at instance scope: its `access:` `edit:`, or `:configure`, as instance settings were checked before keys declared their own
+  defp edit_verbs(declaration) do
+    case declaration[:access] do
+      access when is_list(access) -> Keyword.get(access, :edit, :configure)
+      _ -> :configure
+    end
+  end
+
+  # whether the user or account of `context` holds `verbs` on the instance permission list (an instance admin holds them all). `false`, `nil` or `[]` grant nothing, as in `Bonfire.UI.Me.InstanceSettings`
+  defp instance_granted?(context, verbs),
+    do: instance_granted?(current_account(context), current_user(context), verbs)
+
+  defp instance_granted?(_account, _user, verbs) when verbs in [nil, false, []], do: false
+  defp instance_granted?(nil, nil, _verbs), do: false
+
+  defp instance_granted?(account, user, verbs) do
+    maybe_apply(
+      Bonfire.Boundaries,
+      :can?,
+      [
+        [current_account: account, current_user: user],
+        verbs,
+        :instance,
+        [ensure_admin_check: true]
+      ],
+      fallback_return: false
+    ) == true
+  end
+
+  @declared_marker {__MODULE__, :declared_setting}
+
+  # whether a write holds a value that no declaration covers (as `match` finds them), an empty map or list or a key that isn't an atom included: such a value is only checked against `:configure`
+  defp undeclared_settings?(attrs, match) do
+    {:ok, marked, _} =
+      walk_settings(attrs, nil, match, fn _, _, _, _, acc -> {:ok, @declared_marker, acc} end)
+
+    marked
+    |> Enum.reject(fn {key, _} -> key == :scope end)
+    |> Enum.any?(fn {key, value} -> not is_atom(key) or is_nil(key) or not all_marked?(value) end)
+  end
+
+  defp all_marked?(@declared_marker), do: true
+
+  defp all_marked?(tree) when (is_map(tree) and not is_struct(tree)) or is_list(tree) do
+    tree != [] and tree != %{} and
+      (is_map(tree) or Keyword.keyword?(tree)) and
+      Enum.all?(tree, fn {_key, value} -> all_marked?(value) end)
+  end
+
+  defp all_marked?(_undeclared), do: false
+
+  @doc """
+  Whether a declaration's `scopes:` let the key be stored at the kind of scope `kind` (`:user`, `:account`, `:instance`), the rule writes are checked with and settings pages list keys by (`Bonfire.Common.ConfigSettingsRegistry.in_category/3`). An account is the owner of its users, so a setting declared for `:user` may be set for the account too. `nil` (a write with no scope to decide, no user nor account) is allowed: `check_scope/2` refuses it anyway.
+  """
+  def scope_allowed?(_scopes, nil), do: true
+  def scope_allowed?(scopes, :account), do: :account in scopes or :user in scopes
+  def scope_allowed?(scopes, kind), do: kind in scopes
 
   # which kind of scope a write goes to, as `check_scope/2` decides it (`resolve_scope/2`), without its permission checks, which run after
   defp scope_kind(attrs, opts) do
@@ -1401,40 +1516,29 @@ defmodule Bonfire.Common.Settings do
   defp secret_plain(_), do: nil
 
   @doc """
-  Whether the account of `context` (an account, a user, a socket or assigns) may configure the instance: `can?(account, :configure, :instance)`, the check instance-scope settings are written with (`check_scope/2`), and the one for pages and actions that change the whole instance.
+  Whether `context` (a socket, assigns, opts, a user or an account) may configure the instance: its account is an instance admin, or its user holds `:configure` on the instance permission list, as a custom instance role can (`can?(_, :configure, :instance)`). It is the check for pages and actions that change the whole instance, and the one instance-scope writes use for keys that declare no `access:` of their own (`check_declared/2`). An account alone, with no user, can only pass as an admin.
 
-  Preloads the account's admin flag first (`preload_admin: false` to skip it): the current-user query doesn't load it, and an unloaded flag reads as "not an admin" (see `Bonfire.UI.Me.Plugs.AdminRequired`).
+  Preloads the account's admin flag first: the current-user query doesn't load it, and an unloaded flag reads as "not an admin" (see `Bonfire.UI.Me.Plugs.AdminRequired`).
   """
-  def can_configure_instance?(context, opts \\ []) do
-    case current_account(context) do
-      %{} = account ->
-        account =
-          if opts[:preload_admin] != false,
-            do: repo().maybe_preload(account, :instance_admin),
-            else: account
+  def can_configure_instance?(context) do
+    account =
+      case current_account(context) do
+        %{} = account -> repo().maybe_preload(account, :instance_admin)
+        _ -> nil
+      end
 
-        maybe_apply(
-          Bonfire.Boundaries,
-          :can?,
-          [account, :configure, :instance, [ensure_admin_check: true]],
-          fallback_return: false
-        ) == true
-
-      _ ->
-        false
-    end
+    # asked with the user too, so the instance permission list counts and not only the admin flag (decision B of `team-docs/plans/instance-configure-check.md`)
+    instance_granted?(account, current_user(context), :configure)
   end
 
   def check_scope(scope \\ nil, opts) do
     case resolve_scope(scope || e(opts, :scope, nil), opts) do
       {:instance, _, _} ->
-        # FIXME: do we need to associate each setting key to a verb? (eg. :describe)
-        # asked only for the instance scope, as an admin action: an account whose admin flag isn't loaded is an error in tests rather than a refusal, so it isn't preloaded here
-        is_admin_or_skip =
-          e(opts, :skip_boundary_check, nil) ||
-            can_configure_instance?(current_account(opts), preload_admin: false)
+        # access is checked key by key, before the write gets here (`check_declared/2`): a declared key by its `access:` `edit:` verb, any other by `:configure`. `set_with_hooks/2` marks a write that passed with `:access_checked` (a caller's own is dropped), and anything else is refused, so a write that skipped those checks fails closed
+        checked_or_skip =
+          e(opts, :skip_boundary_check, nil) || e(opts, :access_checked, nil)
 
-        if is_admin_or_skip == true,
+        if checked_or_skip == true,
           do: {:instance, instance_scope()},
           else:
             fail(

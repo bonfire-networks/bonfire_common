@@ -179,10 +179,49 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
         :ok
     end
 
-    :ok
+    ensure_valid_access!(declaration, caller)
   end
 
   defp ensure_valid_declaration!(_declaration, _caller), do: :ok
+
+  # `access:` is the verbs a role needs on the instance to change (`edit:`) or see (`read:`) the key, in the forms `Bonfire.Boundaries.can?/3` takes, as `Bonfire.UI.Me.InstanceSettings` tabs declare them: a wrong shape would only show at runtime, as a save refused with no reason given. A verb's spelling can't be checked here: the verbs are known to bonfire_boundaries, not to this extension. `edit: false` is refused too: it would lock out admins as well (the instance check grants nothing for `false`), so nobody could change the key; `read: false` (nobody only looks) is fine
+  defp ensure_valid_access!(declaration, caller) do
+    case Keyword.fetch(declaration, :access) do
+      {:ok, access} ->
+        if not valid_access?(access) do
+          raise CompileError,
+            file: caller.file,
+            line: caller.line,
+            description:
+              "`access:` is a keyword list of `edit:` and `read:` verbs, each a verb, a list of verbs or `{:any, verbs}` (`read:` may also be `false`), eg. `access: [edit: :configure, read: :mediate]`"
+        end
+
+        :ok
+
+      :error ->
+        :ok
+    end
+  end
+
+  defp valid_access?([_ | _] = access) do
+    Keyword.keyword?(access) and
+      Enum.all?(access, fn
+        {:edit, false} -> false
+        {level, verbs} -> level in [:edit, :read] and valid_verbs?(verbs)
+      end)
+  end
+
+  # a variable, attribute or call: only evaluation shows its value
+  defp valid_access?({_, _, args}) when is_list(args) or is_atom(args), do: true
+  defp valid_access?(_), do: false
+
+  defp valid_verbs?(false), do: true
+  defp valid_verbs?(verb) when is_atom(verb) and not is_nil(verb) and verb != true, do: true
+  defp valid_verbs?([_ | _] = verbs), do: Enum.all?(verbs, &valid_verbs?/1) and false not in verbs
+  # a tuple literal is AST: a 2-tuple stays as written
+  defp valid_verbs?({:any, [_ | _] = verbs}), do: valid_verbs?(verbs)
+  defp valid_verbs?({_, _, args}) when is_list(args) or is_atom(args), do: true
+  defp valid_verbs?(_), do: false
 
   defp literal_type_known?(type) when is_atom(type),
     do: Bonfire.Common.Settings.ValueType.known?(type)
