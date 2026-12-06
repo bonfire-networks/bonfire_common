@@ -820,6 +820,48 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     }
   end
 
+  # variables given to an evaluated expression, empty, to avoid `undefined variable "assigns"` errors with UI code
+  @eval_binding [
+    assigns: %{},
+    socket: nil,
+    socket_assigns: [],
+    conn: nil,
+    __context__: %{},
+    scope: nil
+  ]
+
+  @special_vars [:__MODULE__, :__ENV__, :__DIR__, :__CALLER__, :__STACKTRACE__]
+
+  # the variables (and capture arguments, `&1`) an expression reads that neither the binding nor the expression itself (in a pattern or a capture) gives a value
+  defp unbound_vars(ast, binding) do
+    {_, {read, bound}} =
+      Macro.prewalk(ast, {MapSet.new(), MapSet.new(binding)}, fn
+        {op, _, [pattern, _]} = node, {read, bound} when op in [:=, :<-, :->] ->
+          {node, {read, MapSet.union(bound, vars_in(pattern))}}
+
+        {:&, _, [body]} = node, {read, bound} when not is_integer(body) ->
+          {node, {read, MapSet.union(bound, MapSet.filter(vars_in(body), &match?({:&, _}, &1)))}}
+
+        node, {read, bound} ->
+          {node, {MapSet.union(read, var(node)), bound}}
+      end)
+
+    MapSet.difference(read, bound)
+  end
+
+  defp vars_in(ast) do
+    {_, vars} = Macro.prewalk(ast, MapSet.new(), &{&1, MapSet.union(&2, var(&1))})
+    vars
+  end
+
+  defp var({:&, _, [n]}) when is_integer(n), do: MapSet.new([{:&, n}])
+
+  defp var({name, _, context})
+       when is_atom(name) and is_atom(context) and name not in @special_vars,
+       do: MapSet.new([name])
+
+  defp var(_), do: MapSet.new()
+
   # Common AST processing logic shared between evaluate_ast and simplified_ast
   defp process_ast(ast, opts) do
     processor = opts[:processor] || (& &1)
@@ -1028,28 +1070,20 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         _ast_expr when not is_nil(env) ->
           debug("other with env")
 
-          try do
-            # pass empty assings to avoid `undefined variable "assigns"` error with UI code
-            {result, _} =
-              Code.eval_quoted(
-                ast,
-                [
-                  assigns: %{},
-                  socket: nil,
-                  socket_assigns: [],
-                  conn: nil,
-                  __context__: %{},
-                  scope: nil
-                ],
-                env
-              )
+          if Enum.empty?(unbound_vars(ast, Keyword.keys(@eval_binding))) do
+            try do
+              {result, _} = Code.eval_quoted(ast, @eval_binding, env)
 
-            result
-          rescue
-            e ->
-              warn(e, "Could not eval")
-              debug(__STACKTRACE__, "failed trace")
-              on_error.(ast, env: env)
+              result
+            rescue
+              e ->
+                warn(e, "Could not eval")
+                debug(__STACKTRACE__, "failed trace")
+                on_error.(ast, env: env)
+            end
+          else
+            # its value is only known at runtime
+            on_error.(ast, env: env)
           end
 
         # Handle tuples that are not AST

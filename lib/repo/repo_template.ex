@@ -928,6 +928,9 @@ defmodule Bonfire.Common.RepoTemplate do
       defdelegate maybe_preload(obj, preloads, opts \\ []),
         to: Bonfire.Common.Repo.Preload
 
+      defdelegate maybe_preload_in_opts(opts, key, preloads),
+        to: Bonfire.Common.Repo.Preload
+
       defdelegate preload_all(obj, opts \\ []),
         to: Bonfire.Common.Repo.Preload
 

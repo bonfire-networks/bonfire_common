@@ -1,6 +1,6 @@
 # Nebulex dependency path
 nbx_dep_path = Mix.Project.deps_paths()[:nebulex]
-test_path = Path.dirname(__ENV__.file)
+_test_path = Path.dirname(__ENV__.file)
 
 if File.exists?("#{nbx_dep_path}/test/") do
   for file <- File.ls!("#{nbx_dep_path}/test/support"), file != "test_cache.ex" do

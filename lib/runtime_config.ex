@@ -215,18 +215,21 @@ defmodule Bonfire.Common.RuntimeConfig do
         hostname: pg_host
     end
 
-    config :sql,
-      pools: [
-        default: %{
-          username: pg_username,
-          password: pg_pw,
-          hostname: pg_host,
-          database: database,
-          adapter: SQL.Adapters.Postgres,
-          repo: Bonfire.Common.Repo,
-          ssl: false
-        }
-      ]
+    # only if the `sql` dep is part of this build, to avoid warnings about configuring an app that is not available
+    if :code.lib_dir(:sql) != {:error, :bad_name} do
+      config :sql,
+        pools: [
+          default: %{
+            username: pg_username,
+            password: pg_pw,
+            hostname: pg_host,
+            database: database,
+            adapter: SQL.Adapters.Postgres,
+            repo: Bonfire.Common.Repo,
+            ssl: false
+          }
+        ]
+    end
 
     config :bonfire, :http,
       proxy_url: System.get_env("HTTP_PROXY_URL"),
