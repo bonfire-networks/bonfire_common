@@ -65,6 +65,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       categories: categories,
       category_tree: category_tree,
       search_docs: search_docs_from(entries, categories, category_tree),
+      category_access: category_access_from(entries, category_tree),
       warnings: warnings_from(entries, category_entries, category_tree)
     }
   end
@@ -145,12 +146,37 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end)
   end
 
-  # the verbs to change a key at instance scope (`:configure` when it names none, as `Bonfire.Common.Settings` checks a write), then those to read it, if it names any
   defp access_verbs(declared) do
+    {edit, read} = edit_and_read_verbs(declared)
+    edit ++ read
+  end
+
+  # `:configure` when a key names no edit verb, as `Bonfire.Common.Settings` checks a write
+  defp edit_and_read_verbs(declared) do
     access = if is_list(declared[:access]), do: declared[:access], else: []
 
-    [Keyword.get(access, :edit, :configure), Keyword.get(access, :read, false)]
-    |> Enum.reject(&(&1 in [nil, false, []]))
+    {
+      [Keyword.get(access, :edit, :configure)] |> Enum.reject(&(&1 in [nil, false, []])),
+      [Keyword.get(access, :read, false)] |> Enum.reject(&(&1 in [nil, false, []]))
+    }
+  end
+
+  # An alternative is kept whole, since a list of verbs (all needed) can't join a flat `{:any, verbs}`. `read:` holds the `edit:` verbs: a role that may change a key may see it. Kept apart from `category_docs/3`, which merges the two for search (decided 5 December 2026).
+  defp category_access_from(entries, category_tree) do
+    for {keys, %{declared: [_ | _] = declared}} <- entries,
+        is_list(keys),
+        :* not in keys,
+        is_list(declared[:scopes]),
+        Bonfire.Common.Settings.scope_allowed?(declared[:scopes], :instance),
+        slug <- category_tree[declared[:category]][:path] || [] do
+      {slug, edit_and_read_verbs(declared)}
+    end
+    |> Enum.group_by(fn {slug, _verbs} -> slug end, fn {_slug, verbs} -> verbs end)
+    |> Map.new(fn {slug, verbs} ->
+      edit = verbs |> Enum.flat_map(&elem(&1, 0)) |> Enum.uniq()
+      read = verbs |> Enum.flat_map(&elem(&1, 1)) |> then(&(edit ++ &1)) |> Enum.uniq()
+      {slug, [edit: edit, read: read]}
+    end)
   end
 
   # one document per category that holds one of `settings`, itself or in a category under it: seen by whoever may see one of those settings
@@ -587,6 +613,15 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def category_tree, do: Map.get(cached_data(), :category_tree, %{})
 
   @doc """
+  Who may open a category's instance settings page, worked out from the `access:` of the instance-scope keys in it and in every category under it, when the registry is built: `edit:` the verbs that let a role change at least one of them (`:configure` for a key that names none), `read:` those that let it see at least one. Holding one alternative is enough; an alternative may be a list of verbs, all needed, so ask each with `Bonfire.Common.Settings.instance_granted?/2`. `nil` for a category with no instance-scope key.
+
+      category_access(:discussions)
+      #=> [edit: [:configure, :mediate], read: [:configure, :mediate]]
+  """
+  def category_access(slug) when is_atom(slug),
+    do: cached_data() |> Map.get(:category_access, %{}) |> Map.get(slug)
+
+  @doc """
   Translates a declaration's display strings (`name:`, `description:`, `keywords:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
   """
   def localise(declaration) when is_list(declaration) do
@@ -625,22 +660,64 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
-  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration}` pairs, the declaration translated, sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
+  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration, access}`, the declaration translated, sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
 
-  `entries` defaults to the registry's settings; a test passes its own (`prepare_data_for_cache/1`'s `settings`).
+  `access` is what the viewer may do with the row: `:edit`, or `:read` to show it without a control. At `:instance` scope a row is `:edit` when the viewer holds one of its key's `access:` `edit:` verbs (`:configure` when it names none), `:read` when they hold its `read:` verb, and left out otherwise; at the other scopes every row is `:edit`, since `access:` applies at instance scope only. Options, as for `search/3`:
+
+    * `current_user:` and `current_account:`, or `socket:` - the viewer, asked with `Bonfire.Common.Settings.instance_granted?/2`. With no viewer, an instance page has no rows.
+    * `granted:` - a function of the verbs that answers for the viewer instead.
+    * `skip_boundary_check: true` - every row `:edit`, for a caller that has checked already.
+    * `entries:` - the settings to list instead of the registry's (`prepare_data_for_cache/1`'s `settings`, for tests).
   """
-  def in_category(slug, scope, entries \\ nil) when is_atom(slug) do
-    (entries || settings())
+  def in_category(slug, scope, opts \\ []) when is_atom(slug) and is_list(opts) do
+    (opts[:entries] || settings())
     |> Enum.flat_map(fn {keys, entry} ->
       declaration = entry[:declared]
 
       if is_list(declaration) and declaration[:category] == slug and :* not in keys and
            is_list(declaration[:scopes]) and
            Bonfire.Common.Settings.scope_allowed?(declaration[:scopes], scope),
-         do: [{keys, localise(declaration)}],
+         do: [{keys, declaration}],
          else: []
     end)
-    |> Enum.sort_by(fn {_keys, declaration} -> to_string(declaration[:name]) end)
+    |> with_row_access(scope, opts)
+    |> Enum.map(fn {keys, declaration, access} -> {keys, localise(declaration), access} end)
+    |> Enum.sort_by(fn {_keys, declaration, _access} -> to_string(declaration[:name]) end)
+  end
+
+  defp with_row_access(rows, :instance, opts) do
+    if opts[:skip_boundary_check] == true do
+      Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
+    else
+      granted? = opts[:granted] || (&Bonfire.Common.Settings.instance_granted?(opts, &1))
+
+      # each distinct verbs is asked once per page
+      {rows, _answers} = Enum.flat_map_reduce(rows, %{}, &row_access(&1, &2, granted?))
+      rows
+    end
+  end
+
+  defp row_access({keys, declaration}, answers, granted?) do
+    {edit, read} = edit_and_read_verbs(declaration)
+    {edit?, answers} = any_granted(edit, granted?, answers)
+    {read?, answers} = if edit?, do: {true, answers}, else: any_granted(read, granted?, answers)
+
+    cond do
+      edit? -> {[{keys, declaration, :edit}], answers}
+      read? -> {[{keys, declaration, :read}], answers}
+      true -> {[], answers}
+    end
+  end
+
+  defp with_row_access(rows, _scope, _opts),
+    do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
+
+  # answers are kept by verbs, so each is asked once
+  defp any_granted(alternatives, granted?, answers) do
+    Enum.reduce_while(alternatives, {false, answers}, fn verbs, {_, answers} ->
+      answers = Map.put_new_lazy(answers, verbs, fn -> granted?.(verbs) == true end)
+      if answers[verbs], do: {:halt, {true, answers}}, else: {:cont, {false, answers}}
+    end)
   end
 
   @doc """
@@ -769,12 +846,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       # each distinct verbs is asked once per search
       {kept, _answers} =
         Enum.flat_map_reduce(docs, %{}, fn doc, answers ->
-          {seen?, answers} =
-            Enum.reduce_while(doc.verbs, {false, answers}, fn verbs, {_, answers} ->
-              answers = Map.put_new_lazy(answers, verbs, fn -> granted?.(verbs) == true end)
-              if answers[verbs], do: {:halt, {true, answers}}, else: {:cont, {false, answers}}
-            end)
-
+          {seen?, answers} = any_granted(doc.verbs, granted?, answers)
           {if(seen?, do: [doc], else: []), answers}
         end)
 

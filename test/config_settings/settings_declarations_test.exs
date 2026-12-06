@@ -155,6 +155,63 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
         nil
       )
     end
+
+    # categories whose keys declare different `access:`, for who may open their instance page
+    Settings.declare_settings_category(:access_probe, name: l("Access probe"))
+
+    Settings.declare_settings_category(:access_probe_child,
+      name: l("Access probe child"),
+      parent: :access_probe
+    )
+
+    def access_probes do
+      Settings.declare_and_get(
+        [category: :access_probe, name: l("No access probe"), scopes: [:instance], type: :integer],
+        [:access_probe, :no_access],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [category: :access_probe, name: l("Mediate probe"), scopes: [:instance], access: [edit: :mediate], type: :integer],
+        [:access_probe, :mediate],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :access_probe, name: l("Read by mediate probe"),
+          scopes: [:user, :instance],
+          access: [edit: :configure, read: :mediate],
+          type: :integer
+        ],
+        [:access_probe, :read_by_mediate],
+        nil
+      )
+
+      # every verb of the list is needed, so it stays one alternative
+      Settings.declare_and_get(
+        [
+          category: :access_probe_child, name: l("Child probe"),
+          scopes: [:instance],
+          access: [edit: [:invite, :block]],
+          type: :integer
+        ],
+        [:access_probe, :child],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [category: :access_probe_default, name: l("Default probe"), scopes: [:instance], type: :integer],
+        [:access_probe, :default_only],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [category: :access_probe_members, name: l("Member probe"), scopes: [:user], access: [edit: :mediate], type: :integer],
+        [:access_probe, :member_only],
+        nil
+      )
+    end
   end
 
   defmodule Conflicting do
@@ -256,28 +313,74 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
   test "in_category lists a category's declarations that a scope may store, by name, with labels translated" do
     settings = data().settings
 
-    assert [{layout_keys, layout}] =
-             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :user, settings)
+    assert [{layout_keys, layout, :edit}] =
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :user,
+               entries: settings
+             )
 
     assert layout_keys == key([:declared_probe, :layout])
     assert %{nested: "Nested threads", flat: "Flat"} == layout[:labels]
 
     # a member's account may store what a member may
-    assert [{^layout_keys, _}] =
-             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :account, settings)
+    assert [{^layout_keys, _, :edit}] =
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :account,
+               entries: settings
+             )
 
     assert ["Depth", "Layout"] ==
-             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance, settings)
-             |> Enum.map(fn {_keys, declaration} -> declaration[:name] end)
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance,
+               entries: settings,
+               skip_boundary_check: true
+             )
+             |> Enum.map(fn {_keys, declaration, _access} -> declaration[:name] end)
 
     assert %{3 => "3 levels", 4 => "4 levels"} ==
-             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance, settings)
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance,
+               entries: settings,
+               skip_boundary_check: true
+             )
              |> hd()
              |> elem(1)
              |> Keyword.get(:labels)
 
     # a category whose keys are all instance-only lists nothing for a member
-    assert [] == ConfigSettingsRegistry.in_category(:declared_probe_branding, :user, settings)
+    assert [] ==
+             ConfigSettingsRegistry.in_category(:declared_probe_branding, :user, entries: settings)
+  end
+
+  test "in_category at instance scope marks each row with what the viewer may do, and leaves out what they may not read" do
+    settings = data().settings
+
+    rows = fn granted ->
+      ConfigSettingsRegistry.in_category(:access_probe, :instance,
+        entries: settings,
+        granted: granted
+      )
+      |> Enum.map(fn {_keys, declaration, access} -> {declaration[:name], access} end)
+    end
+
+    # control: a viewer holding every verb changes every row
+    assert [
+             {"Mediate probe", :edit},
+             {"No access probe", :edit},
+             {"Read by mediate probe", :edit}
+           ] == rows.(fn _ -> true end)
+
+    assert [{"Mediate probe", :edit}, {"Read by mediate probe", :read}] ==
+             rows.(&(&1 == :mediate))
+
+    assert [] == rows.(fn _ -> false end)
+
+    assert [] ==
+             ConfigSettingsRegistry.in_category(:access_probe, :instance, entries: settings),
+           "with no viewer, an instance page has no rows"
+
+    assert [{_, _, :edit}] =
+             ConfigSettingsRegistry.in_category(:access_probe, :user,
+               entries: settings,
+               granted: fn _ -> false end
+             ),
+           "`access:` applies at instance scope only"
   end
 
   test "a read naming its otp_app is registered under that app" do
@@ -314,6 +417,42 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
       assert data.category_tree[:search_probe_loop_a].path == nil
       assert data.category_tree[:search_probe_lost].path == nil
+    end
+  end
+
+  describe "category access" do
+    defp access(slug) do
+      case data().category_access[slug] do
+        nil -> nil
+        access -> Map.new(access, fn {action, verbs} -> {action, MapSet.new(verbs)} end)
+      end
+    end
+
+    test "gathers the instance verbs of a category's keys and of the categories under it" do
+      # `:configure` for the key with no `access:`, a read verb counts for reading only, and a list verb stays one alternative
+      assert %{
+               edit: MapSet.new([:configure, :mediate, [:invite, :block]]),
+               read: MapSet.new([:configure, :mediate, [:invite, :block]])
+             } == access(:access_probe)
+
+      assert %{edit: MapSet.new([[:invite, :block]]), read: MapSet.new([[:invite, :block]])} ==
+               access(:access_probe_child),
+             "a category counts only its own subtree"
+    end
+
+    test "gives `:configure` for a category whose keys declare no access" do
+      assert %{edit: MapSet.new([:configure]), read: MapSet.new([:configure])} ==
+               access(:access_probe_default)
+    end
+
+    test "gives nothing for a category with no instance-scope key" do
+      assert nil == access(:access_probe_members)
+    end
+
+    test "reads the read verb apart from the edit verbs" do
+      # the control: `:mediate` is also an edit verb of `:access_probe`, so check a category where it is read-only
+      assert %{edit: MapSet.new([:configure]), read: MapSet.new([:configure, :mediate])} ==
+               access(:search_probe_section)
     end
   end
 
