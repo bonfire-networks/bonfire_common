@@ -59,8 +59,37 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
           Enum.flat_map(deps, &readme_path/1)
       )
 
-    Mix.Tasks.Docs.run(args, Keyword.put(config, :docs, docs_config))
+    run_docs(args, Keyword.put(config, :docs, docs_config))
   end
+
+  @doc "Runs `mix docs` with `args` on the given project `config` (as `Mix.Project.config/0` returns it), documenting the beam dirs in its `docs: [source_beam: ...]`. ExDoc's own `mix docs` ignores `source_beam:` since ExDoc 0.40 and documents only the app's compile path. Used by this task with a config covering every dep, and by `mix bonfire.docs` with the app's own config."
+  def run_docs(args, config), do: Mix.Tasks.Docs.run(args, config, generator())
+
+  @doc """
+  A generator for `Mix.Tasks.Docs.run/3` that documents the `source_beam:` directories in place of ExDoc's own, and sets `apps:` to the apps in those directories so their modules link within the docs. Without `source_beam:`, ExDoc's directories and apps are kept. `next` is the generator to call, `ExDoc.generate/4` by default.
+  """
+  def generator(next \\ &ExDoc.generate/4) do
+    fn project, version, default_beams, opts ->
+      case List.wrap(opts[:source_beam]) do
+        [] ->
+          next.(project, version, default_beams, Keyword.delete(opts, :source_beam))
+
+        beams ->
+          Code.prepend_paths(beams)
+
+          opts =
+            opts
+            |> Keyword.delete(:source_beam)
+            |> Keyword.put(:apps, Enum.map(beams, &beam_dir_app/1))
+
+          next.(project, version, beams, opts)
+      end
+    end
+  end
+
+  # a beam directory is `<build>/lib/<app>/ebin`
+  defp beam_dir_app(beam_dir),
+    do: beam_dir |> Path.dirname() |> Path.basename() |> String.to_atom()
 
   defp deps(args \\ [[]]) do
     func = loaded_deps_func_name()
