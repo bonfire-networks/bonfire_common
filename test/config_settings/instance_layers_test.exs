@@ -51,6 +51,25 @@ defmodule Bonfire.Common.InstanceLayersTest do
         do: Application.delete_env(:bonfire_settings_baseline, key)
   end
 
+  # only the probes' own entries, as `{keys, entry}`: the instance's other stored settings are recorded too
+  defp baseline_entries do
+    case Application.get_env(:bonfire_settings_baseline, :bonfire_common) do
+      %{} = tree ->
+        for {key, below} <- tree,
+            key in [:layer_probe, :layer_nested, :layer_secret, :layer_tracked],
+            entry <- leaves([key], below),
+            do: entry
+
+      _ ->
+        []
+    end
+  end
+
+  defp leaves(keys, %{} = level),
+    do: Enum.flat_map(level, fn {key, below} -> leaves(keys ++ [key], below) end)
+
+  defp leaves(keys, entry), do: [{keys, entry}]
+
   defp put_instance(keys, value),
     do: Settings.put(keys, value, scope: :instance, skip_boundary_check: true)
 
@@ -198,6 +217,63 @@ defmodule Bonfire.Common.InstanceLayersTest do
       refute Baseline.overridden?(:bonfire_common, [:layer_probe])
     end
 
+    test "recording, reading and restoring a key does not warn about a non-atom application env key" do
+      Application.put_env(:bonfire_common, :layer_nested, a: "below a", b: "below b")
+
+      warnings =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert {:ok, _} = put_instance(@nested, "stored by the instance")
+          assert Baseline.overridden?(:bonfire_common, [:layer_nested, :a])
+          assert {:ok, "below a"} == Baseline.get(:bonfire_common, [:layer_nested, :a])
+          assert :error == Baseline.get(:bonfire_common, [:layer_nested, :b])
+          refute Baseline.overridden?(:bonfire_common, [:layer_nested, :b])
+
+          assert {:ok, _} = delete_instance(@nested)
+          refute Baseline.overridden?(:bonfire_common, [:layer_nested, :a])
+        end)
+
+      refute warnings =~ "non-atom"
+      assert "below a" == Config.get(@nested)
+    end
+
+    test "restoring a prefix puts back every recorded key below it and forgets them, and leaves the others" do
+      Application.put_env(:bonfire_common, :layer_nested, a: "below a", b: "below b")
+      Application.put_env(:bonfire_common, :layer_probe, "below probe")
+
+      assert {:ok, _} = put_instance(@nested, "stored a")
+      assert {:ok, _} = put_instance([:bonfire_common, :layer_nested, :b], "stored b")
+      assert {:ok, _} = put_instance(@plain, "stored probe")
+
+      assert {:ok, "below b"} == Baseline.get(:bonfire_common, [:layer_nested, :b])
+
+      Baseline.restore(:bonfire_common, [:layer_nested])
+
+      assert "below a" == Config.get(@nested)
+      assert "below b" == Config.get([:bonfire_common, :layer_nested, :b])
+      refute Baseline.overridden?(:bonfire_common, [:layer_nested, :a])
+      refute Baseline.overridden?(:bonfire_common, [:layer_nested, :b])
+      assert {:ok, "below probe"} == Baseline.get(:bonfire_common, [:layer_probe])
+    end
+
+    test "a key and a key below it are never both recorded: the first record holds, and restoring brings back the whole lower value" do
+      Application.put_env(:bonfire_common, :layer_nested, %{a: "below a"})
+
+      Baseline.snapshot(%{bonfire_common: %{layer_nested: "leaf"}})
+      assert {:ok, %{a: "below a"}} == Baseline.get(:bonfire_common, [:layer_nested])
+
+      Baseline.snapshot(%{bonfire_common: %{layer_nested: %{a: "child"}}})
+      assert :error == Baseline.get(:bonfire_common, [:layer_nested, :a])
+      assert [{[:layer_nested], {:value, %{a: "below a"}}}] == baseline_entries()
+
+      Application.put_env(:bonfire_common, :layer_nested, "instance")
+      Baseline.restore(:bonfire_common, [:layer_nested, :a])
+      assert [{[:layer_nested], {:value, %{a: "below a"}}}] == baseline_entries()
+
+      Baseline.restore(:bonfire_common, [:layer_nested])
+      assert %{a: "below a"} == Application.get_env(:bonfire_common, :layer_nested)
+      assert [] == baseline_entries()
+    end
+
     test "an ordinary setting over an environment value gets an entry, and removing it restores the value and forgets the entry" do
       Application.put_env(:bonfire_common, :layer_probe, "from the runtime config")
 
@@ -223,14 +299,6 @@ defmodule Bonfire.Common.InstanceLayersTest do
       refute Baseline.overridden?(:bonfire_common, [:layer_secret, :key])
       assert nil == Config.get(@secret)
     end
-  end
-
-  # only the probes' own entries: the instance's other stored settings are recorded too
-  defp baseline_entries do
-    for {{:bonfire_common, [key | _]}, _} = entry <-
-          Application.get_all_env(:bonfire_settings_baseline),
-        key in [:layer_probe, :layer_nested, :layer_secret, :layer_tracked],
-        do: entry
   end
 
   test "a secret stored as nil (cleared) is nothing, and not the environment's, until it is removed" do

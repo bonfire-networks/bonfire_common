@@ -159,10 +159,8 @@ defmodule Bonfire.Common.RuntimeConfig do
 
     config repo_app, Bonfire.Common.Repo, repo_connection_config
     config repo_app, Bonfire.Common.TestInstanceRepo, repo_connection_config
-    config :beacon, Beacon.Repo, repo_connection_config
 
     config repo_app, Bonfire.Common.Repo, database: database
-    config :beacon, Beacon.Repo, database: database
     config :paginator, Paginator.Repo, database: database
 
     config repo_app, Bonfire.Common.Repo, migration_lock: migration_lock
@@ -170,8 +168,14 @@ defmodule Bonfire.Common.RuntimeConfig do
 
     config repo_app, Bonfire.Common.Repo, pool_size: pool_size
     config repo_app, Bonfire.Common.TestInstanceRepo, pool_size: pool_size
-    config :beacon, Beacon.Repo, pool_size: pool_size
     config :paginator, Paginator.Repo, pool_size: pool_size
+
+    # only when Beacon is in the build, as for `repos` above
+    if Code.ensure_loaded?(Beacon.Repo) do
+      config :beacon, Beacon.Repo, repo_connection_config
+      config :beacon, Beacon.Repo, database: database
+      config :beacon, Beacon.Repo, pool_size: pool_size
+    end
 
     repo_path = System.get_env("DB_REPO_PATH", "priv/repo")
     config repo_app, Bonfire.Common.Repo, priv: repo_path
@@ -211,18 +215,21 @@ defmodule Bonfire.Common.RuntimeConfig do
         hostname: pg_host
     end
 
-    config :sql,
-      pools: [
-        default: %{
-          username: pg_username,
-          password: pg_pw,
-          hostname: pg_host,
-          database: database,
-          adapter: SQL.Adapters.Postgres,
-          repo: Bonfire.Common.Repo,
-          ssl: false
-        }
-      ]
+    # only if the `sql` dep is part of this build, to avoid warnings about configuring an app that is not available
+    if :code.lib_dir(:sql) != {:error, :bad_name} do
+      config :sql,
+        pools: [
+          default: %{
+            username: pg_username,
+            password: pg_pw,
+            hostname: pg_host,
+            database: database,
+            adapter: SQL.Adapters.Postgres,
+            repo: Bonfire.Common.Repo,
+            ssl: false
+          }
+        ]
+    end
 
     config :bonfire, :http,
       proxy_url: System.get_env("HTTP_PROXY_URL"),

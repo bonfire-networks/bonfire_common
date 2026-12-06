@@ -68,6 +68,10 @@ defmodule Bonfire.Common.Opts do
           do: user_or_socket_or_opts,
           else: [context: user_or_socket_or_opts]
 
+      value when is_binary(value) or is_number(value) or is_atom(value) ->
+        debug(user_or_socket_or_opts, "Expected opts but got a single value")
+        [context: user_or_socket_or_opts]
+
       _ ->
         debug(Types.typeof(user_or_socket_or_opts), "No opts found in")
         [context: user_or_socket_or_opts]

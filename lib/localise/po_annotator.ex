@@ -104,17 +104,17 @@ defmodule Bonfire.Common.Localise.POAnnotator do
      %{
        # pot_file => %Expo.Messages{}
        parsed_cache: %{},
-       # pot_file => %{{msgid, file, line} => [position in the messages list]}
+       # pot_file => %{{msgid, file} => [position in the messages list]}
        lookup_cache: %{},
-       # {pot_file, {msgid, file, line}, url} already handled: every render casts, so a repeat must cost no more than this lookup
+       # {pot_file, {msgid, file}, url} already handled: every render casts, so a repeat must cost no more than this lookup
        seen: MapSet.new(),
-       # {pot_file, {msgid, file, line}} whose URL comment is at the cap, so no further URL can change it
+       # {pot_file, {msgid, file}} whose URL comment is at the cap, so no further URL can change it
        full: MapSet.new(),
        # pot_file => timer_ref
        pending_writes: %{},
        # Track which files have changes pending
        dirty_files: MapSet.new(),
-       # {pot_file, {msgid, file, line}} of entries already warned about as missing
+       # {pot_file, {msgid, file}} of entries already warned about as missing
        warned: MapSet.new()
      }}
   end
@@ -125,19 +125,22 @@ defmodule Bonfire.Common.Localise.POAnnotator do
 
     # Normalize the file path to match what's in POT files
     relative_file = normalize_file_path(file)
-    entry_key = {msgid, relative_file, line}
+
+    # the line is left out of the key: it drifts whenever the code above the string changes, until the next `gettext.extract`, and the entry is the same string in the same file
+    entry_key = {msgid, relative_file}
     seen_key = {pot_file, entry_key, url}
 
     if MapSet.member?(state.seen, seen_key) or MapSet.member?(state.full, {pot_file, entry_key}) do
       {:noreply, state}
     else
-      handle_patch(pot_file, entry_key, seen_key, url_host, url, state)
+      handle_patch(pot_file, entry_key, line, seen_key, url_host, url, state)
     end
   end
 
   defp handle_patch(
          pot_file,
-         {msgid, relative_file, line} = entry_key,
+         {msgid, relative_file} = entry_key,
+         line,
          seen_key,
          url_host,
          url,
@@ -223,29 +226,31 @@ defmodule Bonfire.Common.Localise.POAnnotator do
 
   def handle_info({:write_file, pot_file}, state) do
     # Only write if file is actually dirty
-    if MapSet.member?(state.dirty_files, pot_file) do
-      case Map.get(state.parsed_cache, pot_file) do
-        %Expo.Messages{} = messages ->
-          Task.start(fn ->
-            try do
-              content =
-                Expo.PO.compose(messages)
+    state =
+      if MapSet.member?(state.dirty_files, pot_file) do
+        case Map.get(state.parsed_cache, pot_file) do
+          %Expo.Messages{} = messages ->
+            Task.start(fn ->
+              try do
+                content =
+                  Expo.PO.compose(messages)
 
-              File.write!(pot_file, content)
-            rescue
-              e ->
-                warn(e, "Failed to write POT file #{pot_file}")
-            end
-          end)
+                File.write!(pot_file, content)
+              rescue
+                e ->
+                  warn(e, "Failed to write POT file #{pot_file}")
+              end
+            end)
 
-        _ ->
-          warn(pot_file, "No parsed messages foun in POT file, cannot write")
+          _ ->
+            warn(pot_file, "No parsed messages foun in POT file, cannot write")
+        end
+
+        # Remove from dirty files
+        %{state | dirty_files: MapSet.delete(state.dirty_files, pot_file)}
+      else
+        state
       end
-
-      # Remove from dirty files
-      dirty_files = MapSet.delete(state.dirty_files, pot_file)
-      state = %{state | dirty_files: dirty_files}
-    end
 
     # Remove from pending writes
     pending_writes = Map.delete(state.pending_writes, pot_file)
@@ -300,7 +305,7 @@ defmodule Bonfire.Common.Localise.POAnnotator do
     end
   end
 
-  # {msgid, file, line} => positions of the messages it refers to, so a patch updates those directly instead of walking every message
+  # {msgid, file} => positions of the messages it refers to, so a patch updates those directly instead of walking every message
   defp build_lookup_cache(%Expo.Messages{messages: messages}) do
     messages
     |> Enum.with_index()
@@ -311,6 +316,8 @@ defmodule Bonfire.Common.Localise.POAnnotator do
           msgid_parts
           |> IO.iodata_to_binary()
           |> build_lookup_keys(references)
+          # several references in one file are now the same key
+          |> Enum.uniq()
           |> Enum.reduce(
             acc,
             &Map.update(&2, &1, [position], fn positions -> [position | positions] end)
@@ -326,8 +333,8 @@ defmodule Bonfire.Common.Localise.POAnnotator do
     try do
       references
       |> Enum.map(fn
-        {file, line} -> {msgid, file, line}
-        [{file, line}] -> {msgid, file, line}
+        {file, _line} -> {msgid, file}
+        [{file, _line}] -> {msgid, file}
       end)
     rescue
       e ->

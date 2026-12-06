@@ -120,6 +120,26 @@ defmodule Bonfire.Common.Repo.Preload do
     obj
   end
 
+  @doc """
+  Preloads `preloads` on the object under `key` in a keyword list of options, and puts it back. Options with no struct under `key` (missing, nil, an id) are returned unchanged. Use it to load what the code downstream reads (eg. the current user's settings) once, where the options enter.
+
+  ## Examples
+
+      iex> maybe_preload_in_opts([current_user: user, boundary: "public"], :current_user, :settings)
+      [current_user: %{settings: %Settings{}}, boundary: "public"]
+
+      iex> maybe_preload_in_opts([current_user: "01ABC"], :current_user, :settings)
+      [current_user: "01ABC"]
+  """
+  def maybe_preload_in_opts(opts, key, preloads) when is_list(opts) do
+    case Keyword.get(opts, key) do
+      %{} = obj -> Keyword.put(opts, key, maybe_preload(obj, preloads))
+      _ -> opts
+    end
+  end
+
+  def maybe_preload_in_opts(opts, _key, _preloads), do: opts
+
   defp maybe_preload_from_cache(obj, preloads, opts) when is_list(obj) do
     Enum.map(obj, &maybe_preload_from_cache(&1, preloads, opts))
   end

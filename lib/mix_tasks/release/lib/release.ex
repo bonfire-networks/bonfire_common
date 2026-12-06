@@ -1,10 +1,9 @@
 defmodule Releaser.VersionUtils do
-  @doc """
-  Some utilities to get and set version numbers in the `mix.exs` file
-  and to programmatically transform version numbers.
-  Maybe the `bump_*` functions should be in the standard library?
-  This script doesn't support pre-release versions or versions with build information.
-  """
+  # Some utilities to get and set version numbers in the `mix.exs` file
+  # and to programmatically transform version numbers.
+  # Maybe the `bump_*` functions should be in the standard library?
+  # This script doesn't support pre-release versions or versions with build information.
+  #
   # Regex patterns defined as functions to comply with Erlang/OTP 28
   defp version_line_regex, do: ~r/(\n\s*version:\s+")([^\n]+)(")/
 

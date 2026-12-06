@@ -186,8 +186,9 @@ defmodule Bonfire.Common.Utils do
       %{id: _, character: _} ->
         current_user_or_socket_or_opts
 
-      %Bonfire.Data.Identity.User{} ->
-        current_user_or_socket_or_opts
+      # TODO: shadowed by the `%{id: _, profile: _}` and `%{id: _, character: _}` clauses above
+      # %Bonfire.Data.Identity.User{} ->
+      #   current_user_or_socket_or_opts
 
       %{table_id: "5EVSER1S0STENS1B1YHVMAN01D"} ->
         current_user_or_socket_or_opts
@@ -212,6 +213,10 @@ defmodule Bonfire.Common.Utils do
 
       %{context: %{table_id: "5EVSER1S0STENS1B1YHVMAN01D"} = user} ->
         user
+
+      # a conn or socket passed as the context (eg. by `to_options/1`), as `current_user_id/2` follows it too
+      %{context: %{assigns: %{}} = context} ->
+        current_user(context, true)
 
       _ when is_list(current_user_or_socket_or_opts) ->
         if Keyword.keyword?(current_user_or_socket_or_opts) do
@@ -313,8 +318,9 @@ defmodule Bonfire.Common.Utils do
       %{context: %{} = context} = _api_opts ->
         current_user_id(context, true)
 
-      %{current_user_id: user_id} when is_binary(user_id) ->
-        current_user_id(user_id, true)
+      # TODO: shadowed by the `%{current_user_id: id}` clause at the top of this `case`
+      # %{current_user_id: user_id} when is_binary(user_id) ->
+      #   current_user_id(user_id, true)
 
       {:current_user_id, user_id} ->
         current_user_id(user_id, true)
@@ -390,7 +396,7 @@ defmodule Bonfire.Common.Utils do
       ** (Bonfire.Fail.Auth) We couldn't find an account with the details you provided.
   """
   def current_account_auth!(context, password) do
-    current_account = current_account(context)
+    current_account = current_account_or_id(context)
     current_account_id = Enums.id(current_account)
 
     if not is_nil(current_account_id) and
@@ -410,9 +416,12 @@ defmodule Bonfire.Common.Utils do
   @doc """
   Returns the current account from socket, assigns, or options.
 
-  This function traverses various possible structures to find and return the current account.
+  This function traverses various possible structures to find and return the current account, as a loaded struct or `nil`, never an id (like `current_user/2`). Use `current_account_id/2` for the id, or `current_account_or_id/2` for the struct when there is one and the id otherwise.
 
   ## Examples
+
+      iex> Bonfire.Common.Utils.current_account(%{current_account: "2CC0VNTSARE1S01AT10NGR0VPS"})
+      nil
 
       iex> Bonfire.Common.Utils.current_account(%{current_account: %{id: "account1"}})
       %{id: "account1"}
@@ -465,9 +474,11 @@ defmodule Bonfire.Common.Utils do
           Enum.find_value(current_account_or_socket_or_opts, &current_account(&1, true))
         end
 
-      %{current_account: account_id} when is_binary(account_id) ->
-        Types.uid(account_id)
+      # TODO: a bare id is not an account: returns nil now, use `current_account_or_id/2` where the id is enough
+      # %{current_account: account_id} when is_binary(account_id) ->
+      #   Types.uid(account_id)
 
+      # a loaded account in the tuple is returned; an id in it gives nil now, use `current_account_or_id/2` where the id is enough
       {:current_account, account_id} ->
         current_account(account_id, true)
 
@@ -493,8 +504,9 @@ defmodule Bonfire.Common.Utils do
               %{accounted: %{account: %{id: _} = account}} ->
                 account
 
-              %{accounted: %{account_id: account_id}} ->
-                account_id
+              # TODO: an account_id is not an account: returns nil now (the `_` clause below), use `current_account_or_id/2` where the id is enough
+              # %{accounted: %{account_id: account_id}} ->
+              #   account_id
 
               _ ->
                 debug(Enums.id(user), "no account in current_user",
@@ -503,8 +515,11 @@ defmodule Bonfire.Common.Utils do
 
                 nil
             end
-        end ||
-          current_account_id(other, :skip)
+
+            # TODO: no fallback to `current_account_id/2` any more, as it made this return an id: use `current_account_or_id/2` where the id is enough
+            # ||
+            #   current_account_id(other, :skip)
+        end
     end ||
       nil
   end
@@ -555,17 +570,25 @@ defmodule Bonfire.Common.Utils do
       %{context: %{} = context} = _api_opts ->
         current_account_id(context, true)
 
-      %{current_account_id: account_id} when is_binary(account_id) ->
-        current_account_id(account_id, true)
+      # TODO: shadowed by the `%{current_account_id: id}` clause at the top of this `case`
+      # %{current_account_id: account_id} when is_binary(account_id) ->
+      #   current_account_id(account_id, true)
 
-      %{current_account_id: nil} ->
-        nil
+      # TODO: shadowed by the `%{current_account_id: id}` clause at the top of this `case`
+      # %{current_account_id: nil} ->
+      #   nil
 
       {:current_account_id, nil} ->
         nil
 
       {:current_account_id, account_id} ->
         current_account_id(account_id, true)
+
+      %{current_account: %{id: account_id}} when is_binary(account_id) ->
+        Types.uid(account_id)
+
+      %{current_account: account_id} when is_binary(account_id) ->
+        Types.uid(account_id)
 
       %{current_user: %{account: %{id: account_id}}} ->
         account_id
@@ -576,8 +599,21 @@ defmodule Bonfire.Common.Utils do
       %{current_user: %{accounted: %{account: %{id: account_id}}}} ->
         account_id
 
+      {:current_account, account_id} ->
+        current_account_id(account_id, :skip)
+
+      # a user with its account not loaded, as `current_account/2` used to find the id on it
+      %{accounted: %{account_id: account_id}} when is_binary(account_id) ->
+        Types.uid(account_id)
+
       account_id when is_binary(account_id) ->
         Types.uid(account_id)
+
+      opts when is_list(opts) ->
+        # keyword-list opts (e.g. `[current_account: "<id>", ...]`), mirroring `current_user_id/2`
+        if Keyword.keyword?(opts),
+          do: current_account_id(Map.new(opts), true),
+          else: Enum.find_value(opts, &current_account_id(&1, :skip))
 
       _ ->
         if recursing != :skip,
@@ -1040,7 +1076,7 @@ defmodule Bonfire.Common.Utils do
     do_apply_task(opts[:module] || Task, function, fun, [], opts)
   end
 
-  defp do_apply_task(module, function, fun, args, _opts \\ []) do
+  defp do_apply_task(module, function, fun, args, _opts) do
     pid = self()
     instance_meta = Bonfire.Common.TestInstanceRepo.get_parent_instance_meta()
 

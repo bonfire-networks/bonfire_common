@@ -63,7 +63,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
       end)
       |> Enum.flat_map(fn {_section, messages} -> messages end)
 
-    debug(length(all_messages), "Total messages for Versioce")
+    debug(fn -> length(all_messages) end, "Total messages for Versioce")
 
     # Create commit group structure that Versioce expects - this is the key!
     commit_group = %{
@@ -316,10 +316,10 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
       |> Enum.reject(&MapSet.member?(work_in_progress_numbers, e(&1, "number", nil)))
       |> Enum.map(&Map.put(&1, "open_without_commit", true))
 
-    debug(length(issues_with_pr_contributors), "Issues fetched")
-    debug(length(unreferenced_prs), "Unreferenced PRs fetched")
-    debug(length(unreferenced_commits), "Unreferenced commits fetched")
-    debug(length(open_issues_without_commit), "Open issues without commit fetched")
+    debug(fn -> length(issues_with_pr_contributors) end, "Issues fetched")
+    debug(fn -> length(unreferenced_prs) end, "Unreferenced PRs fetched")
+    debug(fn -> length(unreferenced_commits) end, "Unreferenced commits fetched")
+    debug(fn -> length(open_issues_without_commit) end, "Open issues without commit fetched")
 
     (issues_with_pr_contributors ++
        unreferenced_prs ++ unreferenced_commits ++ open_issues_without_commit)
@@ -449,7 +449,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     items
   end
 
-  defp fetch_github_issues(org, closed_after, closed_before \\ nil) do
+  defp fetch_github_issues(org, closed_after, closed_before) do
     # Use explicit issue type in query with pagination
     query_string =
       "org:#{org} is:issue state:closed closed:>#{closed_after}" <>
@@ -576,8 +576,8 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
         |> Enum.uniq()
         |> Enum.reject(&is_bot?/1)
 
-      debug(length(connected_prs), "Connected PRs for issue ##{issue_number}")
-      debug(length(connected_commits), "Connected commits for issue ##{issue_number}")
+      debug(fn -> length(connected_prs) end, "Connected PRs for issue ##{issue_number}")
+      debug(fn -> length(connected_commits) end, "Connected commits for issue ##{issue_number}")
 
       if length(connected_prs) > 0 do
         debug(
@@ -657,7 +657,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
         debug(parsed_body, "Timeline response for issue ##{issue_number}")
 
         timeline_nodes = e(parsed_body, "data", "resource", "timelineItems", "nodes", [])
-        debug(length(timeline_nodes), "Timeline nodes found for issue ##{issue_number}")
+        debug(fn -> length(timeline_nodes) end, "Timeline nodes found for issue ##{issue_number}")
 
         {prs, commits} =
           timeline_nodes
@@ -730,7 +730,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
   defp fetch_unreferenced_prs(org, closed_after, closed_before, referenced_pr_numbers) do
     # Fetch all merged PRs and filter out referenced ones
     all_prs = fetch_all_merged_prs(org, closed_after, closed_before)
-    debug(length(all_prs), "Total PRs fetched from GitHub")
+    debug(fn -> length(all_prs) end, "Total PRs fetched from GitHub")
     debug(referenced_pr_numbers, "Referenced PR numbers to exclude")
 
     unreferenced =
@@ -739,7 +739,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
       # Mark as PR
       |> Enum.map(&Map.put(&1, "type", "pr"))
 
-    debug(length(unreferenced), "Unreferenced PRs after filtering")
+    debug(fn -> length(unreferenced) end, "Unreferenced PRs after filtering")
 
     # Debug a few sample PRs
     if length(unreferenced) > 0 do
@@ -769,8 +769,8 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
        ) do
     # Fetch recent commits from all repositories found in issues and filter out referenced ones
     all_commits = fetch_all_recent_commits(org, committed_after, committed_before, repo_list)
-    debug(length(all_commits), "Total commits fetched from GitHub")
-    debug(length(referenced_commit_shas), "Referenced commit SHAs to exclude")
+    debug(fn -> length(all_commits) end, "Total commits fetched from GitHub")
+    debug(fn -> length(referenced_commit_shas) end, "Referenced commit SHAs to exclude")
 
     all_commits
     |> Enum.reject(fn commit -> e(commit, "oid", nil) in referenced_commit_shas end)
@@ -798,7 +798,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     # Always include bonfire-app, which is the app itself rather than one of its deps
     unique_repos = (dep_repos ++ issue_repos ++ ["bonfire-app"]) |> Enum.uniq()
 
-    debug(length(unique_repos), "Repository count for commit fetching")
+    debug(fn -> length(unique_repos) end, "Repository count for commit fetching")
     debug(unique_repos, "Repository list for commit fetching")
     unique_repos
   end
@@ -882,7 +882,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     |> Enum.uniq_by(&e(&1, "oid", nil))
   end
 
-  defp fetch_commits_from_repo(org, repo_name, committed_after, committed_before \\ nil) do
+  defp fetch_commits_from_repo(org, repo_name, committed_after, committed_before) do
     since_param = "since: \"#{committed_after}T00:00:00Z\""
 
     until_param =
@@ -1336,7 +1336,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     _ -> []
   end
 
-  defp fetch_all_merged_prs(org, merged_after, merged_before \\ nil) do
+  defp fetch_all_merged_prs(org, merged_after, merged_before) do
     query_string =
       "org:#{org} type:pr is:merged merged:>#{merged_after}" <>
         if merged_before, do: " merged:<#{merged_before}", else: ""
@@ -1822,17 +1822,18 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     end
   end
 
+  # TODO: unused, a fallback category for items without a matching label, which the categorization above answers with nil instead
   # Default categorization helper
-  defp default_categorization(label_set, item_type) do
-    case {MapSet.size(label_set), item_type} do
-      # PRs without labels default to improvements
-      {0, "pr"} -> ["Improvement"]
-      # Issues without labels go to other
-      {0, _} -> ["Other"]
-      # Use first label
-      _ -> [Enum.at(MapSet.to_list(label_set), 0)]
-    end
-  end
+  # defp default_categorization(label_set, item_type) do
+  #   case {MapSet.size(label_set), item_type} do
+  #     # PRs without labels default to improvements
+  #     {0, "pr"} -> ["Improvement"]
+  #     # Issues without labels go to other
+  #     {0, _} -> ["Other"]
+  #     # Use first label
+  #     _ -> [Enum.at(MapSet.to_list(label_set), 0)]
+  #   end
+  # end
 
   defp add_to_section(issue, grouping_texts, anchors, acc) do
     text = format_issue(issue)
@@ -2183,7 +2184,7 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
     end
   end
 
-  defp format_labels_for_display(_labels, _item_type, computed_category \\ nil) do
+  defp format_labels_for_display(_labels, _item_type, computed_category) do
     # Since computed_category now contains emojis directly, just use the first one
     case computed_category do
       [emoji] when is_binary(emoji) ->

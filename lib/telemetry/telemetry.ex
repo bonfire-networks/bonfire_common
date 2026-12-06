@@ -141,7 +141,7 @@ defmodule Bonfire.Common.Telemetry do
   def handle_event([:phoenix | _rest] = event, _measurements, metadata, _config) do
     Bonfire.Common.Errors.debug_log(
       %{
-        event: event,
+        telemetry_event: event,
         liveview_module: metadata.socket.view,
         event: metadata[:event],
         params: metadata[:params],

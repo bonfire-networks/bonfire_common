@@ -91,6 +91,19 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
       end
     end
 
+    defmodule TestRuntimeScopeModule do
+      use Bonfire.Common.Settings
+
+      # reads whose scope is only known at runtime: from an argument, and from a capture's argument
+      def testing(mode, scope) do
+        Settings.get([:ui, :scope_from_variable], 1,
+          scope: if(mode == :settings, do: :user, else: :instance)
+        )
+
+        scope |> then(&Settings.get([:ui, :scope_from_capture], 1, scope: &1))
+      end
+    end
+
     setup_all do
       # rebuild from these modules even when an earlier test already built the registry from the whole app (any `Settings.set` does, to know which keys are secret), and put the whole app's back after
       ConfigSettingsRegistry.populate(test_modules())
@@ -287,6 +300,17 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
                end)
       end
 
+      test "a read whose scope is only known at runtime is registered, without trying to evaluate the scope" do
+        {_, diagnostics} =
+          Code.with_diagnostics(fn -> ConfigSettingsRegistry.populate(test_modules()) end)
+
+        settings_keys = ConfigSettingsRegistry.settings()
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :scope_from_variable]))
+        assert Map.has_key?(settings_keys, Config.keys_tree([:ui, :scope_from_capture]))
+
+        assert [] == Enum.filter(diagnostics, &(&1.message =~ "undefined variable"))
+      end
+
       test "settings keys contain the right metadata" do
         settings_keys =
           ConfigSettingsRegistry.settings()
@@ -322,7 +346,8 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
             TestConfigModule,
             AnotherTestConfigModule,
             TestSettingsModule,
-            TestVariableKeyModule
+            TestVariableKeyModule,
+            TestRuntimeScopeModule
           ]
         }
       ]

@@ -201,9 +201,9 @@ defmodule Bonfire.Common.Errors do
   defp debug_log_with_banner(
          msg,
          exception,
-         exception_banner \\ nil,
-         stacktrace \\ nil,
-         msg_text \\ nil
+         exception_banner,
+         stacktrace,
+         msg_text
        ) do
     msg_text = msg_text || error_msg(msg)
     formatted_stacktrace = format_stacktrace(stacktrace, [])
@@ -228,10 +228,15 @@ defmodule Bonfire.Common.Errors do
        when not is_nil(stacktrace) and stacktrace != [] and
               is_exception(exception) do
     if Bonfire.Common.Errors.maybe_sentry_dsn() do
-      Sentry.capture_exception(
-        exception,
-        stacktrace: stacktrace,
-        extra: Bonfire.Common.Enums.map_new(msg, :error)
+      # through `maybe_apply` because the `sentry` dep is not compiled in every env (eg. test)
+      Bonfire.Common.Utils.maybe_apply(
+        Sentry,
+        :capture_exception,
+        [
+          exception,
+          [stacktrace: stacktrace, extra: Bonfire.Common.Enums.map_new(msg, :error)]
+        ],
+        fallback_return: nil
       )
 
       # |> debug()
@@ -240,11 +245,17 @@ defmodule Bonfire.Common.Errors do
 
   defp debug_maybe_sentry(msg, error, stacktrace) do
     if Bonfire.Common.Errors.maybe_sentry_dsn() do
-      Sentry.capture_message(
-        inspect(error,
-          stacktrace: stacktrace || [],
-          extra: Bonfire.Common.Enums.map_new(msg, :error)
-        )
+      # TODO: `stacktrace` and `extra` are passed to `inspect/2` here, not to Sentry, so Sentry never receives them; move them to the second argument of `capture_message/2`
+      Bonfire.Common.Utils.maybe_apply(
+        Sentry,
+        :capture_message,
+        [
+          inspect(error,
+            stacktrace: stacktrace || [],
+            extra: Bonfire.Common.Enums.map_new(msg, :error)
+          )
+        ],
+        fallback_return: nil
       )
 
       # |> debug()
@@ -252,7 +263,8 @@ defmodule Bonfire.Common.Errors do
   end
 
   def maybe_sentry_dsn do
-    case Bonfire.Common.Extend.extension_enabled?(:sentry) and Sentry.Config.dsn() do
+    case Bonfire.Common.Extend.extension_enabled?(:sentry) and
+           Bonfire.Common.Utils.maybe_apply(Sentry.Config, :dsn, [], fallback_return: nil) do
       dsn when is_binary(dsn) ->
         dsn
 

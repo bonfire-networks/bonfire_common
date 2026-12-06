@@ -391,6 +391,9 @@ defmodule Bonfire.Common.E do
   """
   def ed({:ok, object}, key, fallback), do: ed(object, key, fallback)
 
+  # a missing object is a normal case, like in `e/3`: nothing to search, so the fallback, without a warning
+  def ed(nil, key, fallback), do: handle_fallback(nil, key, nil, fallback)
+
   def ed(map, keys, fallback) when is_map(map) and is_list(keys) do
     get_in_access_keys_or(map, keys, fallback, fn map ->
       # TODO: optimise, right now if get_in didn't work, we call ed again but with one-param-per-key
@@ -480,6 +483,8 @@ defmodule Bonfire.Common.E do
       iex> ed(%{"a" => [%{"@type" => "BreadcrumbList"}, %{"image" => "cover.jpg"}]}, "a", "image", nil)
       "cover.jpg"
   """
+  def ed(nil, key1, key2, fallback), do: handle_fallback(nil, [key1, key2], nil, fallback)
+
   def ed(object, key1, key2, fallback) do
     get_in_access_keys_or(object, [key1, key2], fallback, fn object ->
       # if get_in didn't work, revert to peeling one layer at a time
@@ -501,12 +506,18 @@ defmodule Bonfire.Common.E do
       iex> ed(%{"m" => %{"a" => [%{"image" => "cover.jpg"}]}}, "m", "a", "image", nil)
       "cover.jpg"
   """
+  def ed(nil, key1, key2, key3, fallback),
+    do: handle_fallback(nil, [key1, key2, key3], nil, fallback)
+
   def ed(object, key1, key2, key3, fallback) do
     get_in_access_keys_or(object, [key1, key2, key3], fallback, fn object ->
       ed(object, key1, key2, %{})
       |> ed(key3, %Ecto.Association.NotLoaded{})
     end)
   end
+
+  def ed(nil, key1, key2, key3, key4, fallback),
+    do: handle_fallback(nil, [key1, key2, key3, key4], nil, fallback)
 
   def ed(object, key1, key2, key3, key4, fallback) do
     get_in_access_keys_or(object, [key1, key2, key3, key4], fallback, fn object ->
@@ -515,12 +526,18 @@ defmodule Bonfire.Common.E do
     end)
   end
 
+  def ed(nil, key1, key2, key3, key4, key5, fallback),
+    do: handle_fallback(nil, [key1, key2, key3, key4, key5], nil, fallback)
+
   def ed(object, key1, key2, key3, key4, key5, fallback) do
     get_in_access_keys_or(object, [key1, key2, key3, key4, key5], fallback, fn object ->
       ed(object, key1, key2, key3, key4, %{})
       |> ed(key5, %Ecto.Association.NotLoaded{})
     end)
   end
+
+  def ed(nil, key1, key2, key3, key4, key5, key6, fallback),
+    do: handle_fallback(nil, [key1, key2, key3, key4, key5, key6], nil, fallback)
 
   def ed(object, key1, key2, key3, key4, key5, key6, fallback) do
     get_in_access_keys_or(object, [key1, key2, key3, key4, key5, key6], fallback, fn object ->

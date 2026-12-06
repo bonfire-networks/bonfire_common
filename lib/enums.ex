@@ -282,9 +282,14 @@ defmodule Bonfire.Common.Enums do
   # `debug`. `log?` is separate from `error_fallback` because a caller passing `:empty` is saying "a
   # miss is expected, stay quiet" while still needing the error atoms to reach their own branches
   # upstream, `UndefinedFunctionError` in particular retries rather than falling back.
-  defp try_access(fun, error_fallback \\ nil, log? \\ nil) do
+  defp try_access(fun, error_fallback, log? \\ nil) do
+    # the default is worked out here, since a `rescue` clause cannot see a variable bound in the body it guards
     log? = if is_nil(log?), do: error_fallback != :empty, else: log?
 
+    do_try_access(fun, error_fallback, log?)
+  end
+
+  defp do_try_access(fun, error_fallback, log?) do
     fun.()
   rescue
     e in BadMapError ->
@@ -1949,9 +1954,7 @@ defmodule Bonfire.Common.Enums do
 
   def maybe_to_structs(v, _, _), do: v
 
-  @doc """
-  Adds parent ID to map if it represents a mixin of the parent schema.
-  """
+  # Adds parent ID to map if it represents a mixin of the parent schema.
   defp maybe_add_mixin(%{} = data, {parent_type, parent_id, assoc_key})
        when not is_nil(parent_type) do
     # debug(assoc_key, inspect(parent_type))

@@ -247,9 +247,10 @@ defmodule Bonfire.Common.Cache.CacheBackendBenchmark do
   # Memory helpers
   # ---------------------------------------------------------------------------
 
-  defp identify_input(v) when is_boolean(v), do: "small (boolean flag)"
-  defp identify_input(v) when is_binary(v), do: "simple (string: binary instead of erlang term)"
-  defp identify_input(v) when is_map(v), do: "medium (user map ~1KB)"
-  defp identify_input(v) when is_list(v), do: "large (activity list ~50KB)"
-  defp identify_input(_), do: "unknown"
+  # TODO: unused, a label for the input size in the benchmark output that nothing prints
+  # defp identify_input(v) when is_boolean(v), do: "small (boolean flag)"
+  # defp identify_input(v) when is_binary(v), do: "simple (string: binary instead of erlang term)"
+  # defp identify_input(v) when is_map(v), do: "medium (user map ~1KB)"
+  # defp identify_input(v) when is_list(v), do: "large (activity list ~50KB)"
+  # defp identify_input(_), do: "unknown"
 end

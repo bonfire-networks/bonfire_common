@@ -70,14 +70,13 @@ defmodule Bonfire.Common.Needles.Preload do
   def maybe_preload_pointers(object, {key, nested_keys}, opts) do
     # debug(nested_keys, "key #{inspect(key)} with nested keys")
 
-    object
-    |> maybe_preload_pointer(opts)
-    # |> IO.inspect
-    |> Map.put(
-      key,
-      Map.get(object, key)
-      |> maybe_preload_pointers(nested_keys, opts)
-    )
+    object = maybe_preload_pointer(object, opts)
+
+    case Map.get(object, key) do
+      # an association with nothing behind it (eg. an activity that isn't in any tree) has nothing to preload
+      nil -> object
+      nested -> Map.put(object, key, maybe_preload_pointers(nested, nested_keys, opts))
+    end
   end
 
   def maybe_preload_pointers(object, keys, _opts) do
@@ -175,11 +174,13 @@ defmodule Bonfire.Common.Needles.Preload do
 
     with {:ok, obj} <- Bonfire.Common.Needles.get(pointer, opts) do
       obj
-    else
-      e ->
-        debug(pointer, "maybe_preload_pointer: could not fetch pointer: #{inspect(e)}")
 
-        pointer
+      # TODO: for a `%Needle.Pointer{}`, `Needles.get/2` only returns `{:ok, _}` (it rescues `NotFound` and falls back to `{:ok, pointer}`), so there is nothing left for an else arm
+      # else
+      #   e ->
+      #     debug(pointer, "maybe_preload_pointer: could not fetch pointer: #{inspect(e)}")
+      #
+      #     pointer
     end
   end
 

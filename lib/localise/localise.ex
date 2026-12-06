@@ -334,12 +334,13 @@ defmodule Bonfire.Common.Localise do
   defp locale_language(locale),
     do: locale |> to_string() |> String.split(["-", "_"]) |> List.first()
 
-  defp valid_locale?(locale) do
-    case Bonfire.Common.Localise.Cldr.validate_locale(locale) do
-      {:ok, _} -> true
-      _ -> false
-    end
-  end
+  # TODO: unused, nothing checks a locale against CLDR through it
+  # defp valid_locale?(locale) do
+  #   case Bonfire.Common.Localise.Cldr.validate_locale(locale) do
+  #     {:ok, _} -> true
+  #     _ -> false
+  #   end
+  # end
 
   @doc """
   Sets the two languages of a request from the `desired` ones, most wanted first. The chosen language (CLDR: dates, numbers, post translation) is the best match among every compiled language, and the text language (Gettext) is the best match among those with a translation catalogue, English if none: they differ only when the chosen language has no catalogue. Then stores the rest of `desired` as extras (see `put_fallback_extras/1`). Returns `{:ok, chosen}`.

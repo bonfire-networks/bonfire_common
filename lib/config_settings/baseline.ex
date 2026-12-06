@@ -4,14 +4,16 @@ defmodule Bonfire.Common.Settings.Baseline do
 
   The stored settings are written over the app config (at boot, `Bonfire.Common.Settings.LoadInstanceConfig`, and on every instance write, `Bonfire.Common.Settings`), so what was there is gone from it. This keeps what was, per key, taken just before the first overwrite: `snapshot/1`. Removing the instance's setting then puts it back (`restore/2`), with no restart, and a key that nothing set below is deleted as before. `overridden?/2` says whether a key holds an instance value now, which is how a secret read tells the instance's ciphertext from the plain value of the layer below.
 
-  It is kept in the application environment of `:bonfire_settings_baseline`, one entry for each overwritten key that a lower layer held a value for, and for each key that opts in with `track_overrides: true` or is a secret (`Bonfire.Common.ConfigSettingsRegistry.tracked?/1`), whether or not a lower layer held one. Any other key that nothing set below has no entry, and is just deleted when removed. So a lookup is one ETS read and copies one value, and a write or a removal (the admin's, rarely) never touches a term that every process may hold.
+  It is kept in the application environment of `:bonfire_settings_baseline`: one key for each app, holding a tree of maps by the keys of the settings, with an entry (`{:value, v}`, or `:none`) as each leaf. There is an entry for each overwritten key that a lower layer held a value for, and for each key that opts in with `track_overrides: true` or is a secret (`Bonfire.Common.ConfigSettingsRegistry.tracked?/1`), whether or not a lower layer held one. Any other key that nothing set below has no entry, and is just deleted when removed. A key holds an entry or a level of keys, not both: a key is not recorded when an entry is already at it or above it, or below it.
+
+  So a lookup is one ETS read, and copies that app's recorded tree (small: only the keys the instance overwrote). Lookups happen only on a secret's read and on an admin's removal, and a write or a removal (the admin's, rarely) never touches a term that every process may hold.
   """
   alias Bonfire.Common.Config
 
   @store :bonfire_settings_baseline
 
   @doc """
-  Records the current app config value of every key in the settings tree (`%{otp_app => settings}` or `[otp_app: settings]`, as stored), for the keys not recorded yet. Call it just before the tree is put in the config. Cost: one ETS read for each key of the tree, and one write for each key new to it.
+  Records the current app config value of every key in the settings tree (`%{otp_app => settings}` or `[otp_app: settings]`, as stored), for the keys not recorded yet. Call it just before the tree is put in the config. Cost: for each key of the tree, one read of the app's recorded tree (a copy of it), and one write for each key new to it.
 
   `stored_before` is what the instance had stored before the write that is being put in the config (`nil` at boot, when the config still holds only the layers below): a key it already held was overwritten in the config by an earlier write, so what the config holds for it is not a lower layer, and it is not recorded now (a key of the lower layers was recorded then).
   """
@@ -51,20 +53,40 @@ defmodule Bonfire.Common.Settings.Baseline do
   defp record(_otp_app, [], _before), do: :ok
 
   defp record(otp_app, keys, before) do
-    if Application.fetch_env(@store, {otp_app, keys}) == :error and
-         not stored_before?(before, [otp_app | keys]) do
+    if not recorded?(otp_app, keys) and not stored_before?(before, [otp_app | keys]) do
       case current(otp_app, keys) do
         {:value, _} = held ->
-          Application.put_env(@store, {otp_app, keys}, held)
+          Config.put_nested(@store, [otp_app | keys], held)
 
         # nothing below: kept only for a key that opts in (see `Bonfire.Common.ConfigSettingsRegistry.tracked?/1`), as the others are deleted when removed whether or not this says so
         :none ->
           if Bonfire.Common.ConfigSettingsRegistry.tracked?([otp_app | keys]),
-            do: Application.put_env(@store, {otp_app, keys}, :none)
+            do: Config.put_nested(@store, [otp_app | keys], :none)
       end
     end
 
     :ok
+  end
+
+  # The record is a tree of maps under the app: an entry (`{:value, v}` or `:none`) is a leaf, so a key cannot hold an entry and have entries below it. A key counts as recorded when an entry is at it or above it (which holds the whole value, the key's included), or when entries are below it (which were recorded from the same lower layers, and a write of the key itself would hide them).
+  defp recorded?(otp_app, keys),
+    do: do_recorded?(Config.get_config(otp_app, nil, @store), keys)
+
+  defp do_recorded?(nil, _keys), do: false
+  defp do_recorded?(%{}, []), do: true
+
+  defp do_recorded?(%{} = level, [key | rest]),
+    do: do_recorded?(Map.get(level, key), rest)
+
+  defp do_recorded?(_entry, _keys), do: true
+
+  # the entry at the key, or `:error` when there is none there: a level of entries below the key is not an entry of the key
+  defp entry(otp_app, keys) do
+    case Bonfire.Common.Enums.fetch_in(Config.get_config(otp_app, nil, @store), keys) do
+      {:ok, %{}} -> :error
+      {:ok, entry} when entry != nil -> {:ok, entry}
+      _ -> :error
+    end
   end
 
   # keys are atoms in what is loaded, and may be strings in what came from the database
@@ -101,12 +123,12 @@ defmodule Bonfire.Common.Settings.Baseline do
 
   @doc "Whether the key holds a value of the instance's stored settings (one was recorded and not restored since). Exact for a key that opts in with `track_overrides: true` at a read site and for a secret key, which are recorded even when no lower layer held a value. For any other key, only when a lower layer held a value."
   @spec overridden?(atom, [term]) :: boolean
-  def overridden?(otp_app, keys), do: Application.fetch_env(@store, {otp_app, keys}) != :error
+  def overridden?(otp_app, keys), do: entry(otp_app, keys) != :error
 
   @doc "What the layers below held for the key: `{:ok, value}`, or `:none` when nothing, or `:error` when it is not overridden."
   @spec get(atom, [term]) :: {:ok, term} | :none | :error
   def get(otp_app, keys) do
-    case Application.fetch_env(@store, {otp_app, keys}) do
+    case entry(otp_app, keys) do
       {:ok, {:value, value}} -> {:ok, value}
       {:ok, :none} -> :none
       :error -> :error
@@ -114,16 +136,35 @@ defmodule Bonfire.Common.Settings.Baseline do
   end
 
   @doc """
-  After the instance's setting at `keys` (and every key below it) was removed from the app config: puts back what the layers below held, key by key, and forgets the record. A key that nothing set below stays deleted. Cost: one read of the record's entries, and one config write for each key put back.
+  After the instance's setting at `keys` (and every key below it) was removed from the app config: puts back what the layers below held, key by key, and forgets the record. A key that nothing set below stays deleted. Cost: one read of the app's recorded keys (a copy of that small subtree), one config write for each key put back, and one write to forget them.
   """
   @spec restore(atom, [term]) :: :ok
   def restore(otp_app, keys) do
-    for {{^otp_app, recorded} = id, held} <- Application.get_all_env(@store),
-        List.starts_with?(recorded, keys) do
-      with {:value, value} <- held, do: Config.put(recorded, value, otp_app)
-      Application.delete_env(@store, id)
+    with {:ok, %{} = below} <-
+           Bonfire.Common.Enums.fetch_in(Config.get_config(otp_app, nil, @store), keys) do
+      for {recorded, held} <- entries(below, keys),
+          {:value, value} <- [held],
+          do: Config.put(recorded, value, otp_app)
+
+      Config.delete_nested(@store, [otp_app | keys])
+    else
+      # an entry at the key itself: its value is the whole of what was below, the key's children included
+      {:ok, {:value, value}} ->
+        Config.put(keys, value, otp_app)
+        Config.delete_nested(@store, [otp_app | keys])
+
+      {:ok, :none} ->
+        Config.delete_nested(@store, [otp_app | keys])
+
+      _ ->
+        :ok
     end
 
     :ok
   end
+
+  defp entries(%{} = level, keys),
+    do: Enum.flat_map(level, fn {key, below} -> entries(below, keys ++ [key]) end)
+
+  defp entries(entry, keys), do: [{keys, entry}]
 end

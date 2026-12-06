@@ -2149,6 +2149,8 @@ defmodule Bonfire.Common.Text do
     |> to_string()
   end
 
+  defp template_quote_regex, do: ~r/&quot;/
+
   @doc """
   Renders templated content if the `Solid` library is enabled.
 
@@ -2157,8 +2159,6 @@ defmodule Bonfire.Common.Text do
       > maybe_render_templated("Hello {{name}}", %{name: "World"})
       "Hello World"
   """
-  defp template_quote_regex, do: ~r/&quot;/
-
   def maybe_render_templated(templated_content, data)
       when is_binary(templated_content) and is_map(data) do
     if Extend.module_enabled?(Solid) and String.contains?(templated_content, "{{") do
@@ -2234,35 +2234,6 @@ defmodule Bonfire.Common.Text do
   def as_lazy_html(text) when is_binary(text), do: LazyHTML.from_fragment(text)
   def as_lazy_html(tree) when is_list(tree), do: LazyHTML.from_tree(tree)
 
-  @doc """
-  Converts input to a LazyHTML tree.
-
-  Accepts string, LazyHTML struct, or tree.
-
-  ## Examples
-
-      iex> as_html_tree("<b>hi</b>")
-      [{"b", [], ["hi"]}]
-
-      iex> as_html_tree([{"b", [], ["hi"]}])
-      [{"b", [], ["hi"]}]
-
-      iex> as_html_tree(LazyHTML.from_fragment("<b>hi</b>"))
-      [{"b", [], ["hi"]}]
-
-  Accepts string, LazyHTML struct, or tree.
-
-  ## Examples
-
-      iex> as_html_tree("<b>hi</b>")
-      [{"b", [], ["hi"]}]
-
-      iex> as_html_tree([{"b", [], ["hi"]}])
-      [{"b", [], ["hi"]}]
-
-      iex> as_html_tree(LazyHTML.from_fragment("<b>hi</b>"))
-      [{"b", [], ["hi"]}]
-  """
   @doc """
   Strips the last element matching `tag` from an HTML tree if all its non-whitespace
   children satisfy `match_fn`.
@@ -2478,6 +2449,22 @@ defmodule Bonfire.Common.Text do
     end
   end
 
+  @doc """
+  Converts input to a LazyHTML tree.
+
+  Accepts string, LazyHTML struct, or tree.
+
+  ## Examples
+
+      iex> as_html_tree("<b>hi</b>")
+      [{"b", [], ["hi"]}]
+
+      iex> as_html_tree([{"b", [], ["hi"]}])
+      [{"b", [], ["hi"]}]
+
+      iex> as_html_tree(LazyHTML.from_fragment("<b>hi</b>"))
+      [{"b", [], ["hi"]}]
+  """
   def as_html_tree(nil), do: nil
   def as_html_tree(tree) when is_list(tree), do: tree
   def as_html_tree(input), do: as_lazy_html(input) |> LazyHTML.to_tree()

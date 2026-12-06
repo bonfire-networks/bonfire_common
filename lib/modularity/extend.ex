@@ -104,7 +104,8 @@ defmodule Bonfire.Common.Extend do
     end
   end
 
-  @doc "Make the current module extend another module (i.e. declare `defdelegate` and `defoverridable` for all of that module's functions) "
+  # TODO: restore this doc together with `__using__/1` below, which is commented out and so no longer exists to document
+  # @doc "Make the current module extend another module (i.e. declare `defdelegate` and `defoverridable` for all of that module's functions) "
   # defmacro __using__(opts) do
   #   extend_module()
   # end 
@@ -808,13 +809,13 @@ defmodule Bonfire.Common.Extend do
     # IO.inspect(module)
     # if module = maybe_module(module) && Code.ensure_loaded?(module) do # TODO
     if is_atom(module) and module_enabled?(module) do
-      Logger.debug("Found module to use: #{module}")
+      # Logger.debug("Found module to use: #{module}")
 
       quote do
         use unquote(module), unquote(opts)
       end
     else
-      Logger.debug("Did not find module to use: #{module}")
+      # Logger.debug("Did not find module to use: #{module}")
 
       if fallback_module do
         quote do

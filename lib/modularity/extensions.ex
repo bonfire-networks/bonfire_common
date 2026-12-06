@@ -179,7 +179,7 @@ defmodule Bonfire.Common.Extensions do
     |> Enum.uniq()
   end
 
-  defp prepare_loaded_deps(opts \\ []) do
+  defp prepare_loaded_deps(opts) do
     # note that you should call the compile-time cached list in Bonfire.Application
     ((opts[:deps_loaded] || loaded_deps(:nested)) ++
        (opts[:deps_tree_flat] || []))
