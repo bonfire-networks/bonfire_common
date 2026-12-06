@@ -270,8 +270,9 @@ defmodule Bonfire.Common.Extend do
       {:error, :unavailable} ->
         true
 
-      {:error, e} ->
-        debug(e, "Module `#{module}` is not compiled")
+      {:error, _e} ->
+        # commented out: the reverse router asks this for every routed module, so each one from a disabled or absent extension logged a line at each boot
+        # debug(e, "Module `#{module}` is not compiled")
         false
     end
   end

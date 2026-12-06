@@ -564,7 +564,8 @@ defmodule Bonfire.Common.Settings do
 
   defp fetch_one_scope(otp_app, opts) do
     # debug(opts, "opts")
-    scope = e(opts, :scope, nil)
+    # a scope named as text (eg. "user" or "instance" from a settings form) is that scope, as it is for a write (`resolve_scope/2`), not an id
+    scope = maybe_to_atom(e(opts, :scope, nil))
 
     cond do
       scope == :instance ->

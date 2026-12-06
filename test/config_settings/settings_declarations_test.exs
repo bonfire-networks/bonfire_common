@@ -166,20 +166,32 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
     def access_probes do
       Settings.declare_and_get(
-        [category: :access_probe, name: l("No access probe"), scopes: [:instance], type: :integer],
+        [
+          category: :access_probe,
+          name: l("No access probe"),
+          scopes: [:instance],
+          type: :integer
+        ],
         [:access_probe, :no_access],
         nil
       )
 
       Settings.declare_and_get(
-        [category: :access_probe, name: l("Mediate probe"), scopes: [:instance], access: [edit: :mediate], type: :integer],
+        [
+          category: :access_probe,
+          name: l("Mediate probe"),
+          scopes: [:instance],
+          access: [edit: :mediate],
+          type: :integer
+        ],
         [:access_probe, :mediate],
         nil
       )
 
       Settings.declare_and_get(
         [
-          category: :access_probe, name: l("Read by mediate probe"),
+          category: :access_probe,
+          name: l("Read by mediate probe"),
           scopes: [:user, :instance],
           access: [edit: :configure, read: :mediate],
           type: :integer
@@ -191,7 +203,8 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       # every verb of the list is needed, so it stays one alternative
       Settings.declare_and_get(
         [
-          category: :access_probe_child, name: l("Child probe"),
+          category: :access_probe_child,
+          name: l("Child probe"),
           scopes: [:instance],
           access: [edit: [:invite, :block]],
           type: :integer
@@ -201,13 +214,24 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       )
 
       Settings.declare_and_get(
-        [category: :access_probe_default, name: l("Default probe"), scopes: [:instance], type: :integer],
+        [
+          category: :access_probe_default,
+          name: l("Default probe"),
+          scopes: [:instance],
+          type: :integer
+        ],
         [:access_probe, :default_only],
         nil
       )
 
       Settings.declare_and_get(
-        [category: :access_probe_members, name: l("Member probe"), scopes: [:user], access: [edit: :mediate], type: :integer],
+        [
+          category: :access_probe_members,
+          name: l("Member probe"),
+          scopes: [:user],
+          access: [edit: :mediate],
+          type: :integer
+        ],
         [:access_probe, :member_only],
         nil
       )
@@ -345,7 +369,9 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
     # a category whose keys are all instance-only lists nothing for a member
     assert [] ==
-             ConfigSettingsRegistry.in_category(:declared_probe_branding, :user, entries: settings)
+             ConfigSettingsRegistry.in_category(:declared_probe_branding, :user,
+               entries: settings
+             )
   end
 
   test "in_category at instance scope marks each row with what the viewer may do, and leaves out what they may not read" do

@@ -695,6 +695,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
+  defp with_row_access(rows, _scope, _opts),
+    do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
+
   defp row_access({keys, declaration}, answers, granted?) do
     {edit, read} = edit_and_read_verbs(declaration)
     {edit?, answers} = any_granted(edit, granted?, answers)
@@ -706,9 +709,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       true -> {[], answers}
     end
   end
-
-  defp with_row_access(rows, _scope, _opts),
-    do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
 
   # answers are kept by verbs, so each is asked once
   defp any_granted(alternatives, granted?, answers) do
@@ -945,7 +945,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       # is_atom(ast) or is_number(ast) or is_binary(ast) or is_boolean(ast) or is_nil(ast) or ast == [] or ast == %{}
       literal? = !(is_tuple(ast) or is_list(ast) or is_map(ast))
 
-      if !literal?, do: debug(ast, "processing from #{env.file}")
+      # commented out: dumped the whole AST once per `Settings.get` found, hundreds of lines at each boot
+      # if !literal?, do: debug(ast, "processing from #{env.file}")
 
       case ast do
         # Skip literals that don't need processing
@@ -1116,7 +1117,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
         # Process lists (including keyword lists) recursively
         list when is_list(list) ->
-          debug("list")
+          # commented out: one line per list in every analysed AST, at each boot
+          # debug("list")
           process_ast_list(list, opts)
 
         # Handle maps
