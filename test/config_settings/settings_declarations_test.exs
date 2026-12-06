@@ -212,6 +212,8 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
         nil
       )
     end
+
+    Settings.declare_instance_tab(:tab_probe, access: [edit: :invite, read: :mediate])
   end
 
   defmodule Conflicting do
@@ -456,6 +458,19 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
+  describe "instance tab access" do
+    test "keeps a tab's access as declared, by its slug" do
+      assert [edit: :invite, read: :mediate] == data().instance_tab_access[:tab_probe]
+    end
+
+    test "a tab declaration is not read as a setting" do
+      data = data()
+
+      refute Map.has_key?(data.settings, key([:tab_probe]))
+      refute Map.has_key?(data.config, key([:tab_probe]))
+    end
+  end
+
   describe "the search docs" do
     test "are built per scope, untranslated, with their category path and without wildcard keys" do
       docs = data().search_docs
@@ -655,6 +670,18 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
         end
         """)
       end
+    end
+  end
+
+  test "a tab nobody could change is a compile error" do
+    assert_raise CompileError, ~r/access:/, fn ->
+      Code.compile_string("""
+      defmodule Bonfire.Common.SettingsDeclarationsTest.BadTab do
+        use Bonfire.Common.Settings
+
+        Settings.declare_instance_tab(:bad_tab_probe, access: [edit: false, read: :mediate])
+      end
+      """)
     end
   end
 

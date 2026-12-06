@@ -124,7 +124,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   end
 
   @doc """
-  Registers a declaration with no read site (see `Bonfire.Common.Settings.declare_key/2`), or a settings category (`type: :category`, see `Bonfire.Common.Settings.declare_settings_category/2`). Returns the code to put in the module body (see `register_or_quote/2`).
+  Registers a declaration with no read site (see `Bonfire.Common.Settings.declare_key/2`), or a settings category (`type: :category`, see `Bonfire.Common.Settings.declare_settings_category/2`), or an instance settings tab (`type: :instance_tab`, see `Bonfire.Common.Settings.declare_instance_tab/2`). Returns the code to put in the module body (see `register_or_quote/2`).
   """
   def register_declaration_only(type, keys, declaration, caller) do
     if type != :category, do: ensure_valid_declaration!(declaration, caller)

@@ -145,6 +145,18 @@ defmodule Bonfire.Common.Settings do
     )
   end
 
+  @doc """
+  Declares who may open an instance settings tab (`/settings/instance/<slug>`) that is not a settings category, eg. a management page: `declare_instance_tab(:flags, access: [edit: :mediate])`, with `access:` as a key's (`edit:` and `read:` verbs). Call it in the body of the module that renders the tab, in the extension that owns it. `Bonfire.UI.Me.InstanceSettings.access/2` reads it (through `Bonfire.Common.ConfigSettingsRegistry.instance_tab_access/1`) before the `tabs:` config.
+  """
+  defmacro declare_instance_tab(slug, declaration) do
+    Bonfire.Common.ConfigSettingsRegistration.register_declaration_only(
+      :instance_tab,
+      [slug],
+      declaration,
+      __CALLER__
+    )
+  end
+
   def __get__(key, default \\ nil, opts \\ [])
 
   def __get__(keys, default, opts) when is_list(keys) do

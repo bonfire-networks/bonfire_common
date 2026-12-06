@@ -35,9 +35,12 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   Prepare data structure for the cache.
   """
   def prepare_data_for_cache(modules_to_scan \\ ModuleAnalyzer.app_modules_to_scan()) do
-    {category_entries, key_entries} =
+    # tab and category declarations are not keys: split out before the keys are built
+    {tab_entries, declarations} =
       find_registered_keys(modules_to_scan)
-      |> Enum.split_with(&(&1[:type] == :category))
+      |> Enum.split_with(&(&1[:type] == :instance_tab))
+
+    {category_entries, key_entries} = Enum.split_with(declarations, &(&1[:type] == :category))
 
     entries =
       key_entries
@@ -66,6 +69,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       category_tree: category_tree,
       search_docs: search_docs_from(entries, categories, category_tree),
       category_access: category_access_from(entries, category_tree),
+      instance_tab_access: instance_tab_access_from(tab_entries),
       warnings: warnings_from(entries, category_entries, category_tree)
     }
   end
@@ -245,6 +249,13 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end)
     |> Map.new()
   end
+
+  # kept as declared: `Bonfire.UI.Me.InstanceSettings` turns it into alternatives, as it does a `tabs:` config row
+  defp instance_tab_access_from(tab_entries),
+    do:
+      tab_entries
+      |> categories_from()
+      |> Map.new(fn {slug, declaration} -> {slug, declaration[:access]} end)
 
   defp opt(opts, key) when is_list(opts), do: if(Keyword.keyword?(opts), do: opts[key])
   defp opt(%{} = opts, key), do: Map.get(opts, key)
@@ -620,6 +631,18 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     do: cached_data() |> Map.get(:category_access, %{}) |> Map.get(slug)
 
   @doc """
+  Who may open an instance settings tab declared with `Bonfire.Common.Settings.declare_instance_tab/2`: its `access:` as declared, or `nil` for a tab nobody declared that way.
+
+      instance_tab_access(:flags)
+      #=> [edit: :mediate]
+  """
+  def instance_tab_access(slug) when is_atom(slug),
+    do: cached_data() |> Map.get(:instance_tab_access, %{}) |> Map.get(slug)
+
+  @doc "The slugs of the instance settings tabs declared with `Bonfire.Common.Settings.declare_instance_tab/2`."
+  def instance_tabs, do: cached_data() |> Map.get(:instance_tab_access, %{}) |> Map.keys()
+
+  @doc """
   Translates a declaration's display strings (`name:`, `description:`, `keywords:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
   """
   def localise(declaration) when is_list(declaration) do
@@ -695,6 +718,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
+  defp with_row_access(rows, _scope, _opts),
+    do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
+
   defp row_access({keys, declaration}, answers, granted?) do
     {edit, read} = edit_and_read_verbs(declaration)
     {edit?, answers} = any_granted(edit, granted?, answers)
@@ -706,9 +732,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       true -> {[], answers}
     end
   end
-
-  defp with_row_access(rows, _scope, _opts),
-    do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
 
   # answers are kept by verbs, so each is asked once
   defp any_granted(alternatives, granted?, answers) do
