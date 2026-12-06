@@ -568,8 +568,9 @@ defmodule Bonfire.Common.Import do
     end
   end
 
+  # loaded as for a signed-in user (with their settings and account's), as the ops read the importer's settings
   defp user_by_id_or_username(user_id),
-    do: Utils.maybe_apply(Bonfire.Me.Users, :by_username, [user_id])
+    do: Utils.maybe_apply(Bonfire.Me.Users, :by_username, [user_id, [preload: :current]])
 
   defp archive_retention,
     do: Config.get([__MODULE__, :archive_retention]) || to_timeout(day: 7)

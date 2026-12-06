@@ -38,6 +38,33 @@ defmodule Bonfire.Common.SettingsOneScopeByIdTest do
              Settings.get(@key, nil, scope: user.id, one_scope_only: true, preload: true)
   end
 
+  # as a settings form sends it (eg. `phx-value-scope="user"`), which names a scope rather than an id
+  test "a scope named as text reads that scope", %{user: user} do
+    user = Bonfire.Common.Repo.maybe_preload(user, :settings, force: true)
+
+    assert {:ok, _} =
+             Settings.put(@key, "the_instances", scope: :instance, skip_boundary_check: true)
+
+    # the row goes with the test's transaction, but an instance setting is also written to the app's config, which outlives it
+    on_exit(fn -> Application.delete_env(:bonfire_common, :one_scope_by_id_probe) end)
+
+    assert "the_users" ==
+             Settings.get(@key, nil,
+               current_user: user,
+               scope: "user",
+               one_scope_only: true,
+               preload: true
+             )
+
+    assert "the_instances" ==
+             Settings.get(@key, nil,
+               current_user: user,
+               scope: "instance",
+               one_scope_only: true,
+               preload: true
+             )
+  end
+
   test "an id passed as scope, without `preload: true`, is reported as an error", %{user: user} do
     assert_raise RuntimeError, ~r/an ID was provided as scope/, fn ->
       Settings.get(@key, nil, scope: user.id, one_scope_only: true)

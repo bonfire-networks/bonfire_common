@@ -1197,8 +1197,9 @@ defmodule Bonfire.Common.Enums do
           end
       end)
     else
+      # commented out: dumped the whole object, often a large struct, many times at boot
       object
-      |> debug("will return item as-is because it isn't an enumerable")
+      # |> debug("will return item as-is because it isn't an enumerable")
     end
   rescue
     e ->

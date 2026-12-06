@@ -210,7 +210,8 @@ defmodule Bonfire.Common.ExtensionBehaviour do
   def apply_modules(modules, fun) do
     modules
     |> Enum.flat_map(&apply_module(&1, fun))
-    |> debug()
+    # commented out: dumped every module's result, dozens of lines per call at boot
+    # |> debug()
     |> Enums.filter_empty(%{})
     |> Map.new()
   end
