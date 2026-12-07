@@ -250,7 +250,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     |> Map.new()
   end
 
-  # kept as declared: `Bonfire.UI.Me.InstanceSettings` turns it into alternatives, as it does a `tabs:` config row
+  # kept as declared: `Bonfire.UI.Me.InstanceSettings` turns it into alternatives
   defp instance_tab_access_from(tab_entries),
     do:
       tab_entries
