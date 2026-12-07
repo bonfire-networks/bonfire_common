@@ -259,13 +259,14 @@ defmodule Bonfire.Common.Localise.POAnnotator do
 
   # Private functions
 
-  defp determine_pot_file(""), do: "priv/localisation/default.po"
+  # the sources `mix bonfire.localise.sync` gathers from every extension (and the app's own, copied beside them), which CI pushes to translators
+  defp determine_pot_file(""), do: "priv/localisation/default.pot"
 
   defp determine_pot_file(domain) when is_binary(domain) do
-    "priv/localisation/#{domain}.po"
+    "priv/localisation/#{domain}.pot"
   end
 
-  defp determine_pot_file(_), do: "priv/localisation/default.po"
+  defp determine_pot_file(_), do: "priv/localisation/default.pot"
 
   defp ensure_file_parsed(pot_file, state) do
     case Map.get(state.parsed_cache, pot_file) do

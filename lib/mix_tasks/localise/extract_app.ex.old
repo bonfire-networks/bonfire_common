@@ -1,0 +1,48 @@
+# TODO: remove once `mix bonfire.localise.extract` has run for a while: it compiles the app's own lib/ in the same pass as the path deps, so this second, non-umbrella pass isn't needed any more
+defmodule Mix.Tasks.Bonfire.Localise.ExtractApp do
+  @shortdoc "Extracts the strings written in the app's own lib/ into its domain"
+
+  @moduledoc """
+  Extracts the `l()` strings written in the app's own `lib/` (domain named after the app, eg. `bonfire`) into `priv/localisation/<app>.pot`.
+
+  `mix gettext.extract` run as an umbrella (as `just localise-extract` does) cannot see them, because an umbrella root does not compile its own `lib/`. Run this task without `AS_UMBRELLA`, after that one.
+
+  Only the app's own `.pot` is written: strings in the app's `lib/` that name another domain are left out, as writing them would replace that domain's whole catalogue with just those strings. Gettext empties any existing `.pot` that it does not write, so only the app's own catalogue should be a `.pot` while this runs.
+  """
+  use Mix.Task
+
+  @impl true
+  def run(_args) do
+    Application.ensure_all_started(:gettext)
+    _ = Mix.Project.get!()
+    mix_config = Mix.Project.config()
+    pot_name = "#{mix_config[:app]}.pot"
+
+    for {path, {:changed, contents}} <- extract(mix_config[:gettext] || []),
+        Path.basename(path) == pot_name do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, contents)
+      Mix.shell().info("Extracted #{Path.relative_to_cwd(path)}")
+    end
+
+    :ok
+  end
+
+  defp extract(gettext_config) do
+    Gettext.Extractor.enable()
+    force_compile()
+
+    # the translation module lives in bonfire_common, which is not recompiled here, so it never registers itself with the extractor
+    Gettext.ExtractorAgent.add_backend(Bonfire.Common.Localise.Gettext)
+    Gettext.Extractor.pot_files(:bonfire_common, gettext_config)
+  after
+    Gettext.Extractor.disable()
+  end
+
+  # same as `mix gettext.extract`: recompile only this project's own Elixir sources
+  defp force_compile do
+    Mix.Task.reenable("compile.elixir")
+    Mix.Task.run("compile", ["--force-elixir"])
+    Mix.Task.run("compile.elixir", ["--force"])
+  end
+end

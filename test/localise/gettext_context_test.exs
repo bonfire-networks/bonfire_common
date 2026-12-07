@@ -45,6 +45,21 @@ defmodule Bonfire.Common.Localise.GettextContextTest do
     end
   end
 
+  # an extension keeps its translations in its own repo, and the sync gathers them into the app's `priv/localisation`, which the backend compiles
+  describe "a catalogue an extension ships" do
+    test "translates that extension's strings" do
+      assert File.exists?(
+               Path.join(
+                 Mix.Project.deps_paths()[:bonfire_ui_social],
+                 "priv/localisation/fr/LC_MESSAGES/bonfire_ui_social.po"
+               )
+             )
+
+      assert Helpers.localise_dynamic("All activity types", Bonfire.UI.Social.FeedsLive) ==
+               "Tous les types d'activités"
+    end
+  end
+
   describe "localise_dynamic/3 (contextual lookup)" do
     test "falls back to the context-less translation when no contextual one exists" do
       # the failure mode being guarded against: a plain contextual lookup finds no contextual
