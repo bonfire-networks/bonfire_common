@@ -14,6 +14,11 @@ defmodule Bonfire.Common.HTTP.Connection do
       Enum.reject(
         [
           Tesla.Middleware.Telemetry,
+          # opt-in, and before SSRF and the rest so each hop runs them again
+          case opts[:follow_redirects] do
+            max when is_integer(max) -> {Tesla.Middleware.FollowRedirects, max_redirects: max}
+            _ -> nil
+          end,
           Bonfire.Common.HTTP.SSRF,
           Bonfire.Common.Extend.maybe_module(ActivityPub.Federator.HTTP.TLSFallback)
         ],

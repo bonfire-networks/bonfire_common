@@ -22,7 +22,9 @@ defmodule Bonfire.Common.HTTP do
   `url`
   `body`
   `headers` - a keyworld list of headers, e.g. `[{"content-type", "text/plain"}]`
-  `options` - custom, per-request middleware or adapter options
+  `options` - custom, per-request middleware or adapter options, among them:
+    - `:follow_redirects` - a number of redirects to follow (none are followed by default). Every hop goes through the same checks as the first request (private address check, body size cap, TLS fallback), and more hops than the number is an error.
+    - `:max_body_bytes` - the size over which a response body is refused
 
   # Returns:
   `{:ok, %Tesla.Env{}}` or `{:error, error}`
@@ -41,6 +43,8 @@ defmodule Bonfire.Common.HTTP do
 
       {max_body_bytes, processed_options} = Keyword.pop(processed_options, :max_body_bytes)
       max_body_bytes = max_body_bytes || max_body_bytes()
+      # taken out so it reaches neither the adapter options nor the request's own
+      {follow_redirects, processed_options} = Keyword.pop(processed_options, :follow_redirects)
 
       final_options = process_sni_options(processed_options, url)
 
@@ -59,6 +63,7 @@ defmodule Bonfire.Common.HTTP do
           [max_body_bytes: max_body_bytes],
           fn adapter_opts -> Keyword.put(adapter_opts, :max_body_bytes, max_body_bytes) end
         )
+        |> Keyword.put(:follow_redirects, follow_redirects)
         |> Connection.new()
 
       %{}
@@ -135,21 +140,87 @@ defmodule Bonfire.Common.HTTP do
   end
 
   @doc """
-  Makes a GET request
+  Makes a GET request.
 
-  see `request/5`
+  See `request/5` for options and return values
   """
   def get(url, headers \\ [], options \\ []),
     do: request(:get, url, "", headers, options)
 
+  @doc """
+  Fetches a URL's body, with the same options as `request/5` (e.g. `follow_redirects:`).
+
+  Returns `{:ok, body}` only for a 200 answer with a binary body, `{:error, {:unexpected_status, status}}` for any other status, the request's error as it is, and `{:error, :unexpected_response}` (logged) for any other result.
+  """
   def get_body(url, headers \\ [], options \\ []) do
-    with {:ok, %{body: body}} when is_binary(body) <-
-           get(url, headers, options) do
-      body
-    else
-      e ->
-        warn(e, "Could not fetch remote content for #{url}")
-        nil
+    case get(url, headers, options) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) ->
+        {:ok, body}
+
+      {:ok, %{status: status}} ->
+        {:error, {:unexpected_status, status}}
+
+      {:error, _} = err ->
+        err
+
+      other ->
+        # logged, not returned: the value may be big, and get_cached_body would cache it
+        error(other, "Unexpected response from get")
+        {:error, :unexpected_response}
+    end
+  end
+
+  @doc """
+  Fetches a URL and returns `{:ok, %{status: status, headers: headers, body: body}}` as soon as the headers are in, with `body` a lazy stream of the response body's chunks, read one at a time as they are asked for. The caller picks where it goes (`Enum.into(File.stream!(path))`, a converter's stdin, an upload…). Same options as `request/5` (the private address check, `follow_redirects:` and `max_body_bytes:` apply as there), and:
+
+    - `:check_headers` - a function of the final response's status and headers (after any redirects), returning `:ok` or `{:error, reason}`. On an error the connection is closed, no stream is returned, and `{:error, reason}` is returned. A function that raises gives an error tuple the same way.
+    - `:deadline` - milliseconds for the whole download, the wait for the headers and for the consumer included
+
+  A status the caller did not expect (e.g. one outside 200 to 299) comes back as it is, with an empty body and its connection already closed. A body that ends incomplete (a failed read, the size limit, the deadline) raises `Bonfire.Common.HTTP.Error` while the stream is read, so a halt never stands for a whole body: a consumer must not rescue it and go on with what it has. The stream can be read by any process, and a caller that dies closes the connection (a reader then gets the error while it reads). A request that was refused, or that failed, returns the error as `request/5` does. An adapter that returns a whole body (e.g. the mocked one in tests) gives a one-element stream.
+  """
+  def get_stream(url, headers \\ [], options \\ []) do
+    {check_headers, options} = options |> to_options() |> Keyword.pop(:check_headers)
+    {deadline, options} = Keyword.pop(options, :deadline)
+    stream_options = [response: :stream] ++ if(deadline, do: [deadline: deadline], else: [])
+
+    options =
+      Keyword.update(options, :adapter, stream_options, &Keyword.merge(&1, stream_options))
+
+    with {:ok, %{status: status, headers: response_headers, body: body} = env} <-
+           get(url, headers, options),
+         :ok <- run_check_headers(check_headers, env) do
+      {:ok, %{status: status, headers: response_headers, body: as_stream(body)}}
+    end
+  end
+
+  defp as_stream(body) when is_binary(body), do: [body]
+  defp as_stream(nil), do: []
+  defp as_stream(body), do: body
+
+  defp run_check_headers(nil, _env), do: :ok
+
+  defp run_check_headers(check, %{status: status, headers: headers} = env) do
+    result =
+      try do
+        check.(status, headers)
+      rescue
+        e ->
+          error(e, "The check of the response headers raised")
+          {:error, e}
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:error, _reason} = refusal ->
+        Bonfire.Common.HTTP.CappedFinch.stop_stream(env)
+        refusal
+
+      other ->
+        error(other, "The check of the response headers returned neither :ok nor an error")
+        Bonfire.Common.HTTP.CappedFinch.stop_stream(env)
+        {:error, {:unexpected_check_result, other}}
     end
   end
 
@@ -168,19 +239,30 @@ defmodule Bonfire.Common.HTTP do
     )
   end
 
+  @doc "Like `get_body/3`, cached, but returns the body or `nil` (a failed fetch is cached for a short time only, as an error tuple)."
   def get_cached_body(url, opts \\ []) do
-    Cache.maybe_apply_cached(
-      &get_body/1,
-      [url],
-      opts
-      |> Keyword.put_new_lazy(:cache_key, fn ->
-        "fetched_body:#{url}"
-      end)
-      |> Keyword.put_new_lazy(:expire, fn ->
-        # 12 hours by default
-        @hms * (opts[:expire_hr] || 12)
-      end)
-    )
+    result =
+      Cache.maybe_apply_cached(
+        &get_body/1,
+        [url],
+        opts
+        |> Keyword.put_new_lazy(:cache_key, fn ->
+          "fetched_body:#{url}"
+        end)
+        |> Keyword.put_new_lazy(:expire, fn ->
+          # 12 hours by default
+          @hms * (opts[:expire_hr] || 12)
+        end)
+      )
+
+    case result do
+      {:ok, body} when is_binary(body) ->
+        body
+
+      other ->
+        warn(other, "Could not fetch remote content for #{url}")
+        nil
+    end
   end
 
   @doc """

@@ -93,7 +93,7 @@ defmodule Bonfire.Common.TriggerCI do
     reason: "Triggered from Elixir app at #{DateTime.utc_now() |> DateTime.to_iso8601()}"
   ]
 
-  def req_options(), do: Config.get([:bonfire_posts, :req_options], [])
+  def req_options(), do: Config.get([__MODULE__, :req_options], [])
 
   @doc """
   Triggers a CI rebuild with explicit provider specification.
