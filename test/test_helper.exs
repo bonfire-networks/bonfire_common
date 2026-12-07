@@ -54,15 +54,12 @@ defmodule Bonfire.Common.TestHelpers do
   end
 end
 
-# Only run integration tests when explicitly requested
-if System.get_env("RUN_INTEGRATION_TESTS") == "true" do
-  ExUnit.start(exclude: Bonfire.Common.RuntimeConfig.skip_test_tags())
-else
-  ExUnit.configure(exclude: [:integration], formatters: [ExUnit.CLIFormatter])
-  # Configure the application to use Req.Test in test environment with a simple atom name
-  Application.put_env(:bonfire_posts, :req_options, plug: {Req.Test, :trigger_ci_test})
-  ExUnit.start(exclude: Bonfire.Common.RuntimeConfig.skip_test_tags() ++ [:integration])
+# Integration tests are skipped by `skip_test_tags/0` unless RUN_INTEGRATION_TESTS=true
+if System.get_env("RUN_INTEGRATION_TESTS") != "true" do
+  ExUnit.configure(formatters: [ExUnit.CLIFormatter])
 end
+
+ExUnit.start(exclude: Bonfire.Common.RuntimeConfig.skip_test_tags())
 
 # Ecto.Adapters.SQL.Sandbox.mode(
 #   Bonfire.Common.Config.repo(),

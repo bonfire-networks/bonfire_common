@@ -170,6 +170,60 @@ defmodule Bonfire.Common.HTTP do
     end
   end
 
+  @doc """
+  Fetches a URL and returns `{:ok, %{status: status, headers: headers, body: body}}` as soon as the headers are in, with `body` a lazy stream of the response body's chunks, read one at a time as they are asked for. The caller picks where it goes (`Enum.into(File.stream!(path))`, a converter's stdin, an upload…). Same options as `request/5` (the private address check, `follow_redirects:` and `max_body_bytes:` apply as there), and:
+
+    - `:check_headers` - a function of the final response's status and headers (after any redirects), returning `:ok` or `{:error, reason}`. On an error the connection is closed, no stream is returned, and `{:error, reason}` is returned. A function that raises gives an error tuple the same way.
+    - `:deadline` - milliseconds for the whole download, the wait for the headers and for the consumer included
+
+  A status the caller did not expect (e.g. one outside 200 to 299) comes back as it is, with an empty body and its connection already closed. A body that ends incomplete (a failed read, the size limit, the deadline) raises `Bonfire.Common.HTTP.Error` while the stream is read, so a halt never stands for a whole body: a consumer must not rescue it and go on with what it has. The stream can be read by any process, and a caller that dies closes the connection (a reader then gets the error while it reads). A request that was refused, or that failed, returns the error as `request/5` does. An adapter that returns a whole body (e.g. the mocked one in tests) gives a one-element stream.
+  """
+  def get_stream(url, headers \\ [], options \\ []) do
+    {check_headers, options} = options |> to_options() |> Keyword.pop(:check_headers)
+    {deadline, options} = Keyword.pop(options, :deadline)
+    stream_options = [response: :stream] ++ if(deadline, do: [deadline: deadline], else: [])
+
+    options =
+      Keyword.update(options, :adapter, stream_options, &Keyword.merge(&1, stream_options))
+
+    with {:ok, %{status: status, headers: response_headers, body: body} = env} <-
+           get(url, headers, options),
+         :ok <- run_check_headers(check_headers, env) do
+      {:ok, %{status: status, headers: response_headers, body: as_stream(body)}}
+    end
+  end
+
+  defp as_stream(body) when is_binary(body), do: [body]
+  defp as_stream(nil), do: []
+  defp as_stream(body), do: body
+
+  defp run_check_headers(nil, _env), do: :ok
+
+  defp run_check_headers(check, %{status: status, headers: headers} = env) do
+    result =
+      try do
+        check.(status, headers)
+      rescue
+        e ->
+          error(e, "The check of the response headers raised")
+          {:error, e}
+      end
+
+    case result do
+      :ok ->
+        :ok
+
+      {:error, _reason} = refusal ->
+        Bonfire.Common.HTTP.CappedFinch.stop_stream(env)
+        refusal
+
+      other ->
+        error(other, "The check of the response headers returned neither :ok nor an error")
+        Bonfire.Common.HTTP.CappedFinch.stop_stream(env)
+        {:error, {:unexpected_check_result, other}}
+    end
+  end
+
   def get_cached(url, opts \\ []) do
     Cache.maybe_apply_cached(
       &get/1,

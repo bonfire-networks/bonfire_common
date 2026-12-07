@@ -816,6 +816,12 @@ defmodule Bonfire.Common.RuntimeConfig do
 
     skip = if System.get_env("TEST_WITH_MNEME") == "no", do: [:mneme] ++ skip, else: skip
 
+    # skip tests that need network access or live services, unless explicitly requested
+    skip =
+      if System.get_env("RUN_INTEGRATION_TESTS") == "true",
+        do: skip,
+        else: [:integration] ++ skip
+
     # skip end-to-end-encryption tests when the extension providing it isn't in this build (e.g. the ActivityPub lib's `mls:messages` actor advertisement, which the adapter only emits with it)
     skip =
       if Code.ensure_loaded?(Bonfire.Encrypt),

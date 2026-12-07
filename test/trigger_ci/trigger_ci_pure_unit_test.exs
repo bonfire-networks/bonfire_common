@@ -9,7 +9,7 @@ defmodule Bonfire.Common.TriggerCIPureUnitTest do
   describe "pure unit tests (no network)" do
     setup do
       # Configure to use a failing stub so we never make real HTTP calls
-      Process.put([:bonfire_posts, :req_options], plug: {Req.Test, :pure_unit_test})
+      Process.put([:bonfire_common, TriggerCI, :req_options], plug: {Req.Test, :pure_unit_test})
       Req.Test.set_req_test_to_private()
 
       # This stub will be called but should fail if HTTP is attempted

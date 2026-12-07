@@ -10,7 +10,7 @@ defmodule Bonfire.Common.TriggerCITest do
 
   setup do
     # Configure Req.Test for this specific test module  
-    Process.put([:bonfire_posts, :req_options], plug: {Req.Test, :trigger_ci_test})
+    Process.put([:bonfire_common, TriggerCI, :req_options], plug: {Req.Test, :trigger_ci_test})
     Req.Test.set_req_test_to_private()
     :ok
   end
