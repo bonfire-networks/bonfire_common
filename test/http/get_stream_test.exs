@@ -338,6 +338,76 @@ defmodule Bonfire.Common.HTTP.GetStreamTest do
       assert_receive {:reader_result, result}, 10_000
       assert {:raised, %Bonfire.Common.HTTP.Error{}} = result
     end
+
+    # a reader process that takes one chunk, reports it, and waits for `:go` before asking for the next
+    defp slow_reader(body, test_pid) do
+      spawn(fn ->
+        Enum.each(body, fn _chunk ->
+          send(test_pid, {:chunk, self()})
+          receive do: (:go -> :ok)
+        end)
+      end)
+    end
+
+    test "a reader that is not the caller dying mid-stream closes the connection and ends the task, well before the deadline" do
+      {url, host_port} = endless_server(:s)
+      Process.put(:ssrf_allow_hosts, [host_port])
+
+      {{:ok, %{body: body}}, [task]} =
+        stream_task_of_caller(fn -> HTTP.get_stream(url, [], deadline: 120_000) end)
+
+      reader = slow_reader(body, self())
+      assert_receive {:chunk, ^reader}, 5_000
+
+      # the positive first: the reader is mid-stream, the task is alive and the connection is open
+      assert Process.alive?(task)
+      refute_receive {:s, :closed, _}, 300
+
+      Process.exit(reader, :kill)
+
+      assert_closed_early(:s)
+      assert eventually(fn -> not Process.alive?(task) end)
+    end
+
+    test "a reader that is alive but slow keeps the connection open, and reads on (control)" do
+      {url, host_port} = endless_server(:s)
+      Process.put(:ssrf_allow_hosts, [host_port])
+
+      {{:ok, %{body: body}}, [task]} = stream_task_of_caller(fn -> HTTP.get_stream(url) end)
+
+      reader = slow_reader(body, self())
+      assert_receive {:chunk, ^reader}, 5_000
+      refute_receive {:s, :closed, _}, 300
+      assert Process.alive?(task)
+
+      send(reader, :go)
+      assert_receive {:chunk, ^reader}, 5_000
+      assert Process.alive?(task)
+
+      Process.exit(reader, :kill)
+      assert_closed_early(:s)
+    end
+
+    test "a reader that asks for several chunks adds one monitor on the task, not one per ask" do
+      {url, host_port} = endless_server(:s)
+      Process.put(:ssrf_allow_hosts, [host_port])
+
+      {{:ok, %{body: body}}, [task]} = stream_task_of_caller(fn -> HTTP.get_stream(url) end)
+
+      reader = slow_reader(body, self())
+
+      for _ <- 1..4 do
+        assert_receive {:chunk, ^reader}, 5_000
+        send(reader, :go)
+      end
+
+      assert_receive {:chunk, ^reader}, 5_000
+      {:monitors, monitors} = Process.info(task, :monitors)
+      assert Enum.count(monitors, &(&1 == {:process, reader})) == 1
+
+      Process.exit(reader, :kill)
+      assert_closed_early(:s)
+    end
   end
 
   defp collect_parts(acc) do

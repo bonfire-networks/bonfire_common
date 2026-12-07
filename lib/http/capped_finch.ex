@@ -168,7 +168,8 @@ defmodule Bonfire.Common.HTTP.CappedFinch do
       failure: nil,
       reported?: false,
       headers_sent?: false,
-      reader: nil
+      reader: nil,
+      reader_mon: nil
     }
 
     case Finch.stream_while(req, name, acc, &stream_event(&1, &2, ctx), req_opts) do
@@ -176,6 +177,9 @@ defmodule Bonfire.Common.HTTP.CappedFinch do
         :ok
 
       {:ok, %{failure: :owner_down}} ->
+        :ok
+
+      {:ok, %{failure: :reader_down}} ->
         :ok
 
       {:ok, %{failure: nil, size: size, declared: declared} = acc} when size < declared ->
@@ -206,13 +210,15 @@ defmodule Bonfire.Common.HTTP.CappedFinch do
        when is_pid(reader),
        do: send(reader, {ctx.ref, message})
 
-  defp report_end(ctx, _acc, message) do
+  defp report_end(ctx, acc, message) do
     ref = ctx.ref
     owner_mon = ctx.owner_mon
+    reader_mon = acc.reader_mon
 
     receive do
       {^ref, {:next, reader}} -> send(reader, {ref, message})
       {:DOWN, ^owner_mon, :process, _pid, _reason} -> :ok
+      {:DOWN, ^reader_mon, :process, _pid, _reason} -> :ok
     after
       time_left(ctx.deadline) -> :ok
     end
@@ -244,10 +250,10 @@ defmodule Bonfire.Common.HTTP.CappedFinch do
     if size > ctx.max do
       {:halt, %{acc | size: size, failure: :body_too_large}}
     else
-      case wait_next(ctx) do
+      case wait_next(ctx, acc) do
         {:next, reader} ->
           send(reader, {ctx.ref, {:data, data}})
-          {:cont, %{acc | size: size, reader: reader}}
+          {:cont, track_reader(%{acc | size: size}, reader, ctx)}
 
         failure ->
           {:halt, %{acc | failure: failure}}
@@ -257,14 +263,27 @@ defmodule Bonfire.Common.HTTP.CappedFinch do
 
   defp stream_event({:trailers, _trailers}, acc, _ctx), do: {:cont, acc}
 
-  # the backpressure: the chunk in hand is not sent until the consumer asks for it, and it goes to the process that asked (any process, not only the one that made the call)
-  defp wait_next(%{ref: ref, owner_mon: owner_mon, deadline: deadline}) do
+  # the backpressure: the chunk in hand is not sent until the consumer asks for it, and it goes to the process that asked (any process, not only the one that made the call). The death of the caller or of the reader that was sent the last chunk ends the wait.
+  defp wait_next(%{ref: ref, owner_mon: owner_mon, deadline: deadline}, acc) do
+    reader_mon = acc.reader_mon
+
     receive do
       {^ref, {:next, reader}} -> {:next, reader}
       {:DOWN, ^owner_mon, :process, _pid, _reason} -> :owner_down
+      {:DOWN, ^reader_mon, :process, _pid, _reason} -> :reader_down
     after
       time_left(deadline) -> :deadline_exceeded
     end
+  end
+
+  # a reader other than the caller is monitored (the caller already is), once however many chunks it asks for, and the monitor of the reader it replaces is dropped
+  defp track_reader(%{reader: reader} = acc, reader, _ctx), do: acc
+
+  defp track_reader(acc, reader, ctx) do
+    if acc.reader_mon, do: Process.demonitor(acc.reader_mon, [:flush])
+
+    reader_mon = if reader == ctx.owner, do: nil, else: Process.monitor(reader)
+    %{acc | reader: reader, reader_mon: reader_mon}
   end
 
   defp body_stream(task, ref, deadline) do
