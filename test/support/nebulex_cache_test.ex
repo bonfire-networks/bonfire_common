@@ -21,5 +21,5 @@ if File.exists?("#{nbx_dep_path}/test/") do
   #   Code.require_file("#{test_path}/cache_support/" <> file, __DIR__)
   # end
 else
-  IO.warn("You need to clone the nebulex dep to run its tests")
+  :ok
 end
