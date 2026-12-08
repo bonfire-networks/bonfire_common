@@ -78,16 +78,24 @@ defmodule Bonfire.Common.ObanPresets do
 
   @doc """
   The federation subset of the managed queues — used only to group the quick overrides in the UI.
-  Overridable via config `:federation_queues`, else derived from queue names (`federator_*` + `remote_fetcher`).
+  Read from the `:federation` group of config `:queue_type_groups` (see `queue_group/1`), else derived from queue names (`federator_*`, `remote_fetcher`, `remote_media`).
   """
   def federation_queues do
-    Config.get([__MODULE__, :federation_queues]) ||
-      Enum.filter(managed_queues(), &federation_queue?/1)
+    queue_group(:federation) || Enum.filter(managed_queues(), &federation_queue?/1)
+  end
+
+  @doc """
+  The queues of a named group (`:federation`, `:import`, as a name or a string) from config `:queue_type_groups`, set next to the Oban `queues:` list, or nil for a group that is not configured. The throughput UI and the Federation Status tabs both group queues by it.
+  """
+  def queue_group(group) do
+    Enum.find_value(Config.get([__MODULE__, :queue_type_groups], []) || [], fn {name, queues} ->
+      if to_string(name) == to_string(group), do: List.wrap(queues)
+    end)
   end
 
   defp federation_queue?(queue) do
     name = to_string(queue)
-    String.starts_with?(name, "federator") or name == "remote_fetcher"
+    String.starts_with?(name, "federator") or name in ["remote_fetcher", "remote_media"]
   end
 
   # ── presets/cards/groups (delegated to the Calm engine, same config shape) ──

@@ -290,6 +290,7 @@ defmodule Bonfire.Common.RuntimeConfig do
         federator_incoming_follows: l("Incoming follows"),
         federator_outgoing: l("Outgoing deliveries"),
         remote_fetcher: l("Fetching remote content"),
+        remote_media: l("Fetching remote files"),
         import: l("Data Imports"),
         deletion: l("Data Deletions"),
         database_prune: l("Database pruning"),

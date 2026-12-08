@@ -6,6 +6,7 @@ defmodule Bonfire.Common.ObanPresetsTest do
 
   alias Bonfire.Common.ObanPresets
   alias Bonfire.Common.Config
+  require Config
 
   @keys [:preset, :queues, :managed_queues, :prioritised_groups]
 
@@ -19,6 +20,13 @@ defmodule Bonfire.Common.ObanPresetsTest do
     on_exit(fn -> Enum.each(@keys, &Config.delete([ObanPresets, &1])) end)
 
     :ok
+  end
+
+  # sets the queue groups for the test and puts the configured ones back after it
+  defp with_queue_groups(groups) do
+    original = Config.get([ObanPresets, :queue_type_groups], nil)
+    on_exit(fn -> Config.put([ObanPresets, :queue_type_groups], original) end)
+    Config.put([ObanPresets, :queue_type_groups], groups)
   end
 
   describe "limits_for/1 (env-relative multipliers over all managed queues)" do
@@ -48,6 +56,38 @@ defmodule Bonfire.Common.ObanPresetsTest do
       if :import in ObanPresets.managed_queues() do
         assert Map.has_key?(ObanPresets.limits_for(:eco), :import)
         refute :import in ObanPresets.federation_queues()
+      end
+    end
+
+    test "federation_queues is the configured federation group, with remote_media in it" do
+      assert :remote_media in ObanPresets.federation_queues()
+      assert :federator_outgoing in ObanPresets.federation_queues()
+      refute :import in ObanPresets.federation_queues()
+
+      with_queue_groups(federation: [:remote_media, :remote_fetcher], import: [:import])
+      assert ObanPresets.federation_queues() == [:remote_media, :remote_fetcher]
+      assert ObanPresets.queue_group("import") == [:import]
+      assert ObanPresets.queue_group("nope") == nil
+    end
+
+    test "remote_media (the downloads of remote files) is a federation queue, and each preset gives it slots" do
+      Config.put([ObanPresets, :managed_queues], [:remote_media, :import, :federator_outgoing])
+      # no configured group: the queues are told apart by their names
+      with_queue_groups(nil)
+
+      assert :remote_media in ObanPresets.federation_queues()
+      refute :import in ObanPresets.federation_queues()
+
+      default = ObanPresets.limits_for(:default)[:remote_media]
+      assert is_integer(default) and default >= 1
+      assert ObanPresets.limits_for(:eco)[:remote_media] == max(1, trunc(default * 0.5))
+      assert ObanPresets.limits_for(:turbo)[:remote_media] == default * 2
+
+      for preset <- [:eco, :default, :turbo] do
+        Config.put([ObanPresets, :preset], preset)
+        merged = ObanPresets.merge_into_config(queues: [remote_media: 9])
+
+        assert merged[:queues][:remote_media] == ObanPresets.limits_for(preset)[:remote_media]
       end
     end
 
