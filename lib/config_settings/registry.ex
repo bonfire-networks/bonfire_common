@@ -682,7 +682,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
-  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration, access}`, the declaration translated, sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
+  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration, access}`, the declaration translated and holding the read site's default as `default:` (`nil` when read sites disagree or give none), sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
 
   `access` is what the viewer may do with the row: `:edit`, or `:read` to show it without a control. At `:instance` scope a row is `:edit` when the viewer holds one of its key's `access:` `edit:` verbs (`:configure` when it names none), `:read` when they hold its `read:` verb, and left out otherwise; at the other scopes every row is `:edit`, since `access:` applies at instance scope only. Options, as for `search/3`:
 
@@ -699,12 +699,24 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       if is_list(declaration) and declaration[:category] == slug and :* not in keys and
            is_list(declaration[:scopes]) and
            Bonfire.Common.Settings.scope_allowed?(declaration[:scopes], scope),
-         do: [{keys, declaration}],
+         # the read site's default rides in the declaration, for a row to show the value used while nothing is set
+         do: [{keys, with_row_default(declaration, entry[:default])}],
          else: []
     end)
     |> with_row_access(scope, opts)
     |> Enum.map(fn {keys, declaration, access} -> {keys, localise(declaration), access} end)
     |> Enum.sort_by(fn {_keys, declaration, _access} -> to_string(declaration[:name]) end)
+  end
+
+  # a declaration's own `default:` wins over the read site's; either way a default the registry couldn't work out is kept as its code (eg. `@default_max_visual_depth`), which no row can show, so only a value of the declared type is kept (decided 8 December 2026)
+  defp with_row_default(declaration, read_site_default) do
+    declaration
+    |> Keyword.get(:default, read_site_default)
+    |> then(&Bonfire.Common.Settings.ValueType.cast(declaration[:type], &1))
+    |> case do
+      {:ok, value} -> Keyword.put(declaration, :default, value)
+      _ -> Keyword.put(declaration, :default, nil)
+    end
   end
 
   defp with_row_access(rows, :instance, opts) do

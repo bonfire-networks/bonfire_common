@@ -376,6 +376,28 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
              )
   end
 
+  # A6, `team-docs/plans/settings-bugs-a3-a6.md`: a row shows the default used while nothing is set, but only one it can show
+  test "in_category gives each row a default of its declared type, the declaration's own first, and none for code" do
+    declared = &[category: :default_probe, name: &1, scopes: [:user], type: {:enum, [:calm, :loud]}]
+
+    entries = %{
+      [:default_probe, :literal] => %{declared: declared.("Literal"), default: :loud},
+      # what the registry keeps for a default it couldn't evaluate, eg. a module attribute
+      [:default_probe, :code] => %{
+        declared: declared.("Code"),
+        default: {:@, [line: 1], [{:default_tone, [line: 1], nil}]}
+      },
+      [:default_probe, :off_type] => %{declared: declared.("Off type"), default: :shouty},
+      [:default_probe, :own] => %{declared: declared.("Own") ++ [default: :calm], default: :loud}
+    }
+
+    assert [{"Code", nil}, {"Literal", :loud}, {"Off type", nil}, {"Own", :calm}] ==
+             ConfigSettingsRegistry.in_category(:default_probe, :user, entries: entries)
+             |> Enum.map(fn {_keys, declaration, _access} ->
+               {declaration[:name], declaration[:default]}
+             end)
+  end
+
   test "in_category at instance scope marks each row with what the viewer may do, and leaves out what they may not read" do
     settings = data().settings
 
