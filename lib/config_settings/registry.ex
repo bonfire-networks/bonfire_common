@@ -965,11 +965,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     defer_l10n? = opts[:defer_l10n] == true
 
     try do
-      # is_atom(ast) or is_number(ast) or is_binary(ast) or is_boolean(ast) or is_nil(ast) or ast == [] or ast == %{}
       literal? = !(is_tuple(ast) or is_list(ast) or is_map(ast))
-
-      # commented out: dumped the whole AST once per `Settings.get` found, hundreds of lines at each boot
-      # if !literal?, do: debug(ast, "processing from #{env.file}")
 
       case ast do
         # Skip literals that don't need processing
@@ -987,9 +983,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           # has to come from `env.module` — without it the lookup goes to the `bonfire` domain,
           # which no longer has any strings extracted into it, and silently returns the msgid
           localise_dynamic(text, if(env, do: env.module))
-
-        {:*, _, args} ->
-          Enum.map(args, &process_ast(&1, opts))
 
         # Handle assigns.__context__
         {{:., _, [{:assigns, _, _}, :__context__]}, _, _} ->
@@ -1112,26 +1105,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           debug(parts, "aliases")
           # use_aliases(ast, env)
           use_alias(env, parts)
-
-        # Handle function call with no module, like l("string")
-        # {fun, _, args} when is_atom(fun) and is_list(args) ->
-        #   debug(fun, "fun")
-
-        #   # For l() function specifically
-        #   if fun == :l && length(args) == 1 && is_binary(hd(args)) do
-        #     localise_dynamic(hd(args))
-        #   else
-        #       try do
-        #         processed_args = Enum.map(args, &process_ast(&1, opts))
-        #         apply(fun, processed_args)
-        #       rescue
-        #         e -> 
-        #         warn(e, "Could not apply fa")
-        #         debug(__STACKTRACE__, "failed trace")
-        #         on_error.(ast, env: env)
-        #       end
-
-        #   end
 
         # Process lists (including keyword lists) recursively
         {{:., _, list}} when is_list(list) ->
@@ -1258,17 +1231,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   defp use_alias(env, parts) do
     env.aliases
-    # |> debug("all_aliases")
     |> Enum.filter(fn {as, _fqn} ->
       Module.concat([as]) == Module.concat(parts)
     end)
-    # |> Enum.filter(fn {_as, fqn} ->
-    #   fqn_split = Module.split(fqn)
-    #   |> Enum.map(&String.to_existing_atom/1)
-    #   |> debug("fqn")
-
-    #   List.starts_with?(parts, fqn_split)
-    # end)
     |> Enum.sort_by(fn {_as, fqn} ->
       fqn
       |> Module.split()
@@ -1291,16 +1256,4 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         fqn
     end
   end
-
-  # TODO: unused, checked whether a function was imported into the env when resolving a call to its module
-  # defp imported?(env, split, name, arity) do
-  #   mod = Module.concat(split)
-  #
-  #   Enum.any?(env.functions, fn {imported_mod, funs} ->
-  #     mod == imported_mod &&
-  #       Enum.any?(funs, fn {fun_name, fun_arity} ->
-  #         fun_name == name and fun_arity == arity
-  #       end)
-  #   end)
-  # end
 end

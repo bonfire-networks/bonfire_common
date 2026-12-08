@@ -393,8 +393,6 @@ defmodule Bonfire.Common.Config do
     put_env(otp_app, key, value)
   end
 
-  # defp do_put_tree(k, v, otp_app, opts)
-
   defp do_put_tree(parent_keys, tree, otp_app, opts) when is_list(tree) do
     # NOTE: `Keyword.keyword?([])` is `true`, so an empty list would otherwise be treated as a
     # keyword subtree and iterated over — writing nothing and silently leaving any previous value
@@ -485,10 +483,6 @@ defmodule Bonfire.Common.Config do
   end
 
   defp do_delete_nested(other, _keys), do: other
-
-  # TODO: disabled because a map tail (an improper key list like `[:parent | %{a: 1}]`) has no defined meaning yet; the clause was broken anyway, since `Keyword.new/2` takes the map as its transform function
-  # defp keys_with_fallback(keys) when is_map(keys),
-  #   do: keys |> Keyword.new(keys) |> keys_with_fallback()
 
   defp keys_with_fallback(keys) when is_list(keys) do
     # see https://code.krister.ee/elixir-put_in-deep-empty-map-array/

@@ -36,10 +36,6 @@ defmodule Bonfire.Common.Settings do
 
   @missing_user_hint "You should pass a current_user and/or current_account (with settings assoc preloaded) in `opts` depending on what scope of Settings you want for OTP app"
 
-  # Disabled: load hooks are declared by modules implementing `Bonfire.Common.SettingsHookModule` now, not accumulated here at compile time (this module cannot name the extensions that own the settings).
-  # Accumulate hook paths at compile time
-  # Module.register_attribute(__MODULE__, :hook_paths, accumulate: true)
-
   @doc """
   Get settings value for a config key (optionally from a specific OTP app or Bonfire extension)
   These two calls have the same result (i.e. specifying a module as the first key will add the OTP app of that module as the first key):
@@ -364,36 +360,6 @@ defmodule Bonfire.Common.Settings do
   end
 
   @doc """
-  Retrieves the setting value for a given config key like in `get/3`, but raises an exception if the key is not found, ensuring that the setting must be present.
-
-  ## Examples
-
-      iex> get!(:test_key)
-      "test_value"
-
-      iex> get!(:non_existing_key)
-      ** (RuntimeError) Missing setting or configuration value: :non_existing_key
-
-  """
-  Bonfire.Common.ConfigSettingsRegistration.def_registered_macro(
-    :get!,
-    :__get__!,
-    :config,
-    {:keys, :opts, :default},
-    __MODULE__
-  )
-
-  def __get__!(key, opts \\ [], _default \\ nil) do
-    case get(key, nil, opts) do
-      nil ->
-        raise "Missing setting or configuration value: #{inspect(key, pretty: true)}"
-
-      value ->
-        value
-    end
-  end
-
-  @doc """
   Retrieves a value from nested data structures using a list of keys.
 
   This function supports various data types and handles errors gracefully:
@@ -494,17 +460,6 @@ defmodule Bonfire.Common.Settings do
 
     # |> debug("domino-merged settings for #{inspect(otp_app)}")
   end
-
-  # defp get_merged_ext!(module_or_otp_app, opts \\ []) do
-  #   case get_merged_ext(module_or_otp_app, opts) do
-  #     nil ->
-  #       raise "Missing settings or configuration for extension: #{inspect(module_or_otp_app, pretty: true)}"
-  #       []
-
-  #     value ->
-  #       value
-  #   end
-  # end
 
   # @doc "Fetch all config & settings, both from Mix.Config and DB. Order matters! current_user > current_account > instance > Config"
   defp fetch_all_scopes(otp_app, opts) do
@@ -1000,41 +955,6 @@ defmodule Bonfire.Common.Settings do
 
   defp drop_data_type_markers(other), do: other
 
-  @doc """
-  Resets settings for the instance scope.
-
-  This function deletes the settings associated with the whole instance and returns the result.
-
-  ## Examples
-
-      > reset_instance()
-      {:ok, %Bonfire.Data.Identity.Settings{id: "some_id"}}
-  """
-  def reset_instance() do
-    with {:ok, set} <-
-           repo().delete(struct(Bonfire.Data.Identity.Settings, id: id(instance_scope())), []) do
-      # also put_env to cache it in Elixir's Config?
-      # Config.put([])
-
-      {:ok, set}
-    end
-  end
-
-  @doc """
-  Resets all settings.
-
-  This function deletes all settings from the database, including instance-specific settings and user-specific settings for all users. Please be careful!
-
-  ## Examples
-
-      > reset_all()
-      {:ok, %{}}
-  """
-  def reset_all() do
-    reset_instance()
-    repo().delete_many(Bonfire.Data.Identity.Settings)
-  end
-
   # The write hooks of `Bonfire.Common.SettingsHookModule` follow every write at instance scope, whichever clause below handled it (a write can carry keys of several), so they run here, once, after it.
   #
   # Every write (`put`, `put_raw`, `set`, `delete`, the settings forms) comes through here, so this is where declared keys are cast and checked and secrets encrypted: before any write hook below runs its side effects, so that a refused write changes nothing. The write hooks see the values cast but not encrypted, as before.
@@ -1393,38 +1313,6 @@ defmodule Bonfire.Common.Settings do
     purge_circle_members_embed()
     result
   end
-
-  # defp set_with_hooks(%{activity_pub: %{mrf_keyword: mrf_keyword}} = attrs, opts) do
-  #   result =
-  #     do_set(
-  #       %{
-  #         activity_pub: %{
-  #           mrf_keyword:
-  #             Bonfire.Boundaries.BlockKeywords.settings_set_hook_process(mrf_keyword)
-  #         }
-  #       },
-  #       opts
-  #     )
-
-  #   maybe_reset_caches(attrs)
-  #   result
-  # end
-
-  # defp set_with_hooks(%{bonfire_boundaries: %{filter_keywords: filter_keywords}} = attrs, opts) do
-  #   result =
-  #     do_set(
-  #       %{
-  #         bonfire_boundaries: %{
-  #           filter_keywords:
-  #             Bonfire.Boundaries.BlockKeywords.settings_set_hook_process(filter_keywords)
-  #         }
-  #       },
-  #       opts
-  #     )
-
-  #   maybe_reset_caches(attrs)
-  #   result
-  # end
 
   # #1638: when the Oban federation-throughput preset/overrides change, apply the new
   # limits live (no restart) via Oban.scale_queue — after persisting (do_set updates Config,
@@ -1901,55 +1789,6 @@ defmodule Bonfire.Common.Settings do
       for_json
     end
   end
-
-  # Disabled: load hooks are declared by modules implementing `Bonfire.Common.SettingsHookModule` and run by `SettingsHookModule.apply_hooks/2`, on reads only and per otp_app. The code below ran the one hard-coded hook (`BlockKeywords.settings_load_hook_process/1`, which this module cannot name without depending on the extension) over the whole stored data, on every `Settings.get`, and on the data `upsert` persisted.
-  # defp prepare_from_json(settings) do
-  #   settings
-  #   # |> JsonSerde.Deserializer.deserialize(..., ...)
-  #   # ~> debug("deserialized")
-  #   # ~> input_to_atoms(
-  #   #   discard_unknown_keys: true,
-  #   #   values: false,
-  #   #   also_discard_unknown_nested_keys: false
-  #   # )
-  #   # |> debug("to_atoms")
-  #   |> apply_loaded_hooks()
-  # end
-  #
-  # @doc """
-  # Applies registered hooks to settings after loading from DB.
-  # Only iterates over paths that have hooks defined (compiled at build time).
-  # """
-  # defp apply_loaded_hooks(settings) when is_map(settings) do
-  #   all_hook_paths()
-  #   |> debug("applying hooks")
-  #   |> Enum.reduce(settings, fn path, acc ->
-  #     case get_in(acc, path) do
-  #       nil -> acc
-  #       value -> put_in(acc, path, loaded_setting_hook(path, value))
-  #     end
-  #   end)
-  # end
-  #
-  # defp apply_loaded_hooks(settings), do: settings
-  #
-  # # Hook definitions - each one registers its path at compile time
-  # @hook_paths [:activity_pub, :mrf_keyword]
-  # defp loaded_setting_hook([:activity_pub, :mrf_keyword], value)
-  #      when is_list(value) or is_map(value) do
-  #   Bonfire.Boundaries.BlockKeywords.settings_load_hook_process(value)
-  # end
-  #
-  # # @hook_paths [:bonfire_boundaries, :filter_keywords]
-  # # defp loaded_setting_hook([:bonfire_boundaries, :filter_keywords], value) when is_list(value) do
-  # #   Bonfire.Boundaries.BlockKeywords.settings_load_hook_process(value)
-  # # end
-  #
-  # # Fallback for unmatched paths (shouldn't normally be called since we only iterate registered paths)
-  # defp loaded_setting_hook(_path, value), do: value
-  #
-  # # Returns all registered hook paths (generated at compile time)
-  # defp all_hook_paths, do: @hook_paths
 
   def instance_scope,
     do:

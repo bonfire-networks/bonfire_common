@@ -31,6 +31,12 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         ])
 
         Config.get([__MODULE__, :can_reboost_after], false)
+
+        Config.get([:bonfire_common, :test_product_default], 10 * 1024 * 1024)
+      end
+
+      def testing_product(factor) do
+        Config.get([:bonfire_common, :test_product_of_variable], factor * 2)
       end
     end
 
@@ -202,6 +208,17 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         assert Map.has_key?(config_keys, Config.keys_tree([TestConfigModule, :can_reboost_after]))
         assert Map.has_key?(config_keys, Config.keys_tree(:untangle))
         assert Map.has_key?(config_keys, Config.keys_tree(:thread_default_max_depth))
+      end
+
+      # as `http.ex` writes its body size limit
+      test "a default written as a product is recorded as its value" do
+        assert %{default: 10_485_760} =
+                 ConfigSettingsRegistry.config()[[:bonfire_common, :test_product_default]]
+      end
+
+      test "a product that can't be worked out at compile time is shown as code, not as a list of its operands" do
+        assert %{default: {:*, _, _}} =
+                 ConfigSettingsRegistry.config()[[:bonfire_common, :test_product_of_variable]]
       end
 
       @tag :todo

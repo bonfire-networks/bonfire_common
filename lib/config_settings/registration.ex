@@ -66,11 +66,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
       |> Map.merge(%{
         type: type,
         env: Macro.Env.prune_compile_info(caller)
-        # module: caller.module,
-        # file: caller.file,
-        # line: caller.line,
-        # function: caller.function
-        # timestamp: DateTime.utc_now()
       })
 
     # module attributes in a key are expanded from the calling module
@@ -343,8 +338,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
           if unquote(called_in_module?) do
             # Set up the module attribute to collect keys
             Module.register_attribute(__MODULE__, :bonfire_config_keys, accumulate: true)
-
-            # Define a function to retrieve the keys at runtime
 
             @before_compile Bonfire.Common.ConfigSettingsRegistration
           end
