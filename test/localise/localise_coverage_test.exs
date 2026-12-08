@@ -53,6 +53,26 @@ defmodule Bonfire.Common.Localise.CoverageTest do
     assert 1 == coverage(dir)["translated"]["es_ES"]["a"]
   end
 
+  # the sync gathers each extension's source into the app as `<domain>.pot`, and copies the app's own committed `<domain>.po` sources to `.pot` beside them
+  test "counts a `.pot` source, preferring it over a `.po` of the same domain", %{dir: dir} do
+    File.write!(Path.join(dir, "c.pot"), """
+    msgid "Gamma"
+    msgstr ""
+
+    msgid "Delta"
+    msgstr ""
+    """)
+
+    File.write!(Path.join(dir, "a.pot"), """
+    msgid "Alpha"
+    msgstr ""
+    """)
+
+    Mix.Tasks.Bonfire.LocaliseCoverage.run(["--dir", dir])
+
+    assert %{"a" => 1, "b" => 1, "c" => 2} == coverage(dir)["total"]
+  end
+
   test "the file is stable: keys are sorted", %{dir: dir} do
     Mix.Tasks.Bonfire.LocaliseCoverage.run(["--dir", dir])
     json = File.read!(Path.join(dir, "coverage.json"))

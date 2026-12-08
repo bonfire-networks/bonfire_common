@@ -838,11 +838,13 @@ defmodule Bonfire.Common.Localise.Gettext.Helpers do
     end
   end
 
-  defp extension_name(nil) do
+  # public for `mix bonfire.localise.extract`, which extracts settings declarations' strings into the domain they're translated in
+  @doc false
+  def extension_name(nil) do
     "bonfire_common"
   end
 
-  defp extension_name(module_or_app) when is_atom(module_or_app) do
+  def extension_name(module_or_app) when is_atom(module_or_app) do
     case Application.get_application(module_or_app) do
       # ^ can't use cached result at compile time
       otp_app when is_atom(otp_app) and not is_nil(otp_app) ->

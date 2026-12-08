@@ -13,10 +13,11 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
 
   @url_host "https://campground.bonfire.cafe"
 
-  # a domain per test: the annotator keeps each parsed `.po` in memory, so a shared file would carry one test's annotations into the next
+  # a domain per test: the annotator keeps each parsed source in memory, so a shared file would carry one test's annotations into the next
+  # the sources the sync gathers into the app's `priv/localisation` (`<domain>.pot`), which CI pushes to translators
   setup do
     domain = "test_po_annotator_#{System.unique_integer([:positive])}"
-    po_file = "priv/localisation/#{domain}.po"
+    po_file = "priv/localisation/#{domain}.pot"
 
     File.write!(po_file, """
     msgid ""
@@ -200,7 +201,7 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
       assert urls_of(merged) == ["#{@url_host}/login"]
     end
 
-    test "the merge task writes each merged .po into the target dir" do
+    test "the merge task writes each merged source into the target dir" do
       tmp = Path.join(System.tmp_dir!(), "po_merge_#{System.unique_integer([:positive])}")
       on_exit(fn -> File.rm_rf!(tmp) end)
 
@@ -208,7 +209,7 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
         File.mkdir_p!(Path.join(tmp, dir))
 
         File.write!(
-          Path.join([tmp, dir, "probe.po"]),
+          Path.join([tmp, dir, "probe.pot"]),
           Expo.PO.compose(po_with_urls(["#{@url_host}#{url}"]))
         )
       end
@@ -220,7 +221,7 @@ defmodule Bonfire.Common.Localise.POAnnotatorTest do
         Path.join(tmp, "two")
       ])
 
-      merged = Expo.PO.parse_file!(Path.join([tmp, "merged", "probe.po"]))
+      merged = Expo.PO.parse_file!(Path.join([tmp, "merged", "probe.pot"]))
       assert urls_of(merged) == ["#{@url_host}/a", "#{@url_host}/b"]
     end
   end

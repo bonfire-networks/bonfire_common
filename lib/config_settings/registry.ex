@@ -460,7 +460,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp drift_warnings(_keys, _entry), do: []
 
   # Find all registered keys from modules.
-  defp find_registered_keys(modules) do
+  @doc "Every entry the modules registered at compile time (read sites and declarations), as raw ASTs with each one's env. Also read by `mix bonfire.localise.extract`."
+  def find_registered_keys(modules \\ nil) do
     # Filter for modules that called get
     modules_with_keys =
       ModuleAnalyzer.filter_modules(

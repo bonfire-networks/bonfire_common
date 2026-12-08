@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Bonfire.Localise.MergeAnnotations do
   @shortdoc "Merges the annotated .po files written by several test runs"
 
   @moduledoc """
-  Merges the annotated copies of each `.po` file from several directories into one directory:
+  Merges the annotated copies of each source (`.pot`, or `.po`) from several directories into one directory:
 
       mix bonfire.localise.merge_annotations --into priv/localisation annotated-1 annotated-2
 
@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Bonfire.Localise.MergeAnnotations do
     File.mkdir_p!(into)
 
     dirs
-    |> Enum.flat_map(&Path.wildcard(Path.join(&1, "*.po")))
+    |> Enum.flat_map(&Path.wildcard(Path.join(&1, "*.{po,pot}")))
     |> Enum.group_by(&Path.basename/1)
     |> Enum.each(fn {name, paths} ->
       merged =
