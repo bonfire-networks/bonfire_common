@@ -933,4 +933,38 @@ defmodule Bonfire.Common.Text.Test do
                "Hello name"
     end
   end
+
+  describe "map_label/1 picks a display label out of a remote metadata value" do
+    test "a string is its own label" do
+      assert Bonfire.Common.Text.map_label("Nature") == "Nature"
+    end
+
+    test "a map shows its name" do
+      assert Bonfire.Common.Text.map_label(%{"name" => "Nature"}) == "Nature"
+    end
+
+    test "a map with no name falls back to its summary" do
+      assert Bonfire.Common.Text.map_label(%{"name" => nil, "summary" => "S"}) == "S"
+    end
+
+    test "a name given as a JSON-LD value object shows the value" do
+      assert Bonfire.Common.Text.map_label(%{"name" => %{"@value" => "V"}}) == "V"
+    end
+
+    test "the name wins over the content" do
+      assert Bonfire.Common.Text.map_label(%{"name" => "N", "content" => "C"}) == "N"
+    end
+
+    test "a schema.org object with a nil name has no label" do
+      assert Bonfire.Common.Text.map_label(%{
+               "@context" => "https://schema.org",
+               "@type" => "Organization",
+               "name" => nil
+             }) == nil
+    end
+
+    test "a blank string has no label" do
+      assert Bonfire.Common.Text.map_label("  ") == nil
+    end
+  end
 end

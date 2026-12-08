@@ -1664,6 +1664,27 @@ defmodule Bonfire.Common.Text do
 
   def text_only(_content), do: nil
 
+  @map_label_keys ["name", "@value", "title", "preferredUsername", "summary", "content"]
+
+  @doc """
+  Picks a display label out of a remote metadata value, eg. a JSON-LD or ActivityStreams object where a string was expected: the string itself, or the first of `"name"`, `"@value"`, `"title"`, `"preferredUsername"`, `"summary"` or `"content"` that holds one, looking into nested objects. Returns nil when there is none, blank strings included.
+
+      iex> map_label(%{"@type" => "Organization", "name" => "Nature"})
+      "Nature"
+
+      iex> map_label(%{"@type" => "Organization", "name" => nil})
+      nil
+  """
+  def map_label(value) when is_binary(value) do
+    if String.trim(value) != "", do: value
+  end
+
+  def map_label(%{} = map) when not is_struct(map) do
+    Enum.find_value(@map_label_keys, &map_label(Map.get(map, &1)))
+  end
+
+  def map_label(_), do: nil
+
   @doc """
   Renders markdown (HTML stays as it is) and then takes the markup out, for a text shown clamped to a line or two, so `**bold**` reads "bold" and a link reads as its text. The text comes back unescaped, as a template escapes it.
 
