@@ -201,6 +201,36 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
       refute_received {:set, _, _, _}
     end
 
+    test "a write whose attrs say instance and opts say user is stored at instance scope, so it is called" do
+      register_hooks([FakeSetOnly])
+      user = Bonfire.Me.Fake.fake_user!()
+
+      assert {:ok, _} =
+               Settings.set(
+                 %{bonfire_common: %{set_probe: %{on: true}}, scope: :instance},
+                 scope: :user,
+                 current_user: user,
+                 skip_boundary_check: true
+               )
+
+      assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], %{on: true}}
+    end
+
+    test "a write whose attrs say user and opts say instance is stored for the user, so it is not called" do
+      register_hooks([FakeSetOnly])
+      user = Bonfire.Me.Fake.fake_user!()
+
+      assert {:ok, _} =
+               Settings.set(
+                 %{bonfire_common: %{set_probe: %{on: false}}, scope: :user},
+                 scope: :instance,
+                 current_user: user,
+                 skip_boundary_check: true
+               )
+
+      refute_received {:set, _, _, _}
+    end
+
     test "reads of its path are unchanged: there is no settings_loaded/2 to run" do
       register_hooks([FakeSetOnly])
       user = user_with_stored(%{bonfire_common: %{set_probe: %{n: 1}}})

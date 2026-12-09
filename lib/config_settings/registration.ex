@@ -113,7 +113,12 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   def register_declaration(type, keys_order, declaration, a, b, c, caller) do
     ensure_valid_declaration!(declaration, caller)
 
-    create_registration_map(keys_order, a, b, c)
+    registration = create_registration_map(keys_order, a, b, c)
+
+    if(Map.has_key?(registration, :keys),
+      do: Map.update!(registration, :keys, &declared_key!(&1, caller)),
+      else: registration
+    )
     |> Map.merge(%{type: type, declaration: declaration})
     |> register_or_quote(caller)
   end
@@ -124,10 +129,28 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   def register_declaration_only(type, keys, declaration, caller) do
     if type != :category, do: ensure_valid_declaration!(declaration, caller)
 
+    # a category or tab slug is not a setting's key: no write is checked by it (decision 1 of `team-docs/plans/settings-bug-batch-3.md`)
+    keys = if type in [:category, :instance_tab], do: keys, else: declared_key!(keys, caller)
+
     register_or_quote(
       %{type: type, keys: keys, declaration: declaration, read_site: false},
       caller
     )
+  end
+
+  # A declaration's key is expanded as a read's is (`register_key/6`), but one that isn't literal is a compile error instead of being left out: a lost declaration would leave the key's writes unchecked. That includes a module attribute in the module body, which isn't set yet when the declaration is expanded (decision on unit 1 of `team-docs/plans/settings-bug-batch-3.md`).
+  defp declared_key!(keys, caller) do
+    keys = expand_key(keys, caller)
+
+    if not literal_key?(keys) do
+      raise CompileError,
+        file: caller.file,
+        line: caller.line,
+        description:
+          "a settings declaration needs its key written in the code: a list of atoms, or a module attribute when declared inside a function (in the module body it isn't set yet), not #{Macro.to_string(keys)}, or its writes would go unchecked"
+    end
+
+    keys
   end
 
   # `scopes:` is a list, and `scope:` (plan v2's single scope) is not a declaration key: either would read as "scoped" while `Settings` checks no scope. A `type:` written as a literal must be a value type (`Bonfire.Common.Settings.ValueType.known?/1`): a widget name (`:toggle`, `:select`) or a typo would leave the key's writes unchecked while looking checked. A type the compiler can't see (a variable, a call) is checked when the registry is built (an `:unknown_type` warning).

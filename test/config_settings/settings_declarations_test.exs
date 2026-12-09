@@ -323,6 +323,22 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
+  # keys written as a module attribute or through an alias prefix, registered apart from the modules above so their entries don't change the other tests
+  defmodule KeyForms do
+    use Bonfire.Common.Settings
+    alias Bonfire.Common
+
+    @probe_keys [:declared_probe, :attr_key]
+
+    def attr_key, do: Settings.declare_and_get([type: :boolean], @probe_keys, false)
+
+    def alias_prefix,
+      do: Settings.declare_and_get([type: :boolean], [Common.Settings, :alias_probe], false)
+  end
+
+  defp key_forms_data,
+    do: ConfigSettingsRegistry.prepare_data_for_cache([{:test_app, [KeyForms]}])
+
   defp data,
     do:
       ConfigSettingsRegistry.prepare_data_for_cache([
@@ -868,6 +884,49 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
           do: Bonfire.Common.Settings.declare_and_get([type: :string], [:declared_probe, :lost], nil)
       end
       """)
+    end
+  end
+
+  describe "a declaration's key" do
+    test "written as a module attribute at the read site is registered under the attribute's value" do
+      assert %{declared: declared} = key_forms_data().settings[key([:declared_probe, :attr_key])]
+      assert declared[:type] == :boolean
+    end
+
+    test "written as a module attribute in the module body is a compile error, not a lost declaration" do
+      # in the body the attribute isn't set yet when the declaration is expanded (decision on unit 1 of `team-docs/plans/settings-bug-batch-3.md`)
+      for keys <- ["@probe_body_keys", "@probe_body_keys ++ [:more]"] do
+        assert_raise CompileError, ~r/key/, fn ->
+          Code.compile_string("""
+          defmodule Bonfire.Common.SettingsDeclarationsTest.BodyAttributeKey do
+            use Bonfire.Common.Settings
+
+            @probe_body_keys [:declared_probe, :attr_body_key]
+
+            Settings.declare_key(#{keys}, type: :boolean)
+          end
+          """)
+        end
+      end
+    end
+
+    test "written through an alias prefix is registered under the full module name" do
+      assert %{declared: declared} =
+               key_forms_data().settings[key([Bonfire.Common.Settings, :alias_probe])]
+
+      assert declared[:type] == :boolean
+    end
+
+    test "only known at runtime (a variable) is a compile error, not a lost declaration" do
+      assert_raise CompileError, ~r/key/, fn ->
+        Code.compile_string("""
+        defmodule Bonfire.Common.SettingsDeclarationsTest.VariableKey do
+          use Bonfire.Common.Settings
+
+          def read(keys), do: Settings.declare_and_get([type: :boolean], keys, false)
+        end
+        """)
+      end
     end
   end
 end

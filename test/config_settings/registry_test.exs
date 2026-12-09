@@ -245,19 +245,6 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         assert AnotherTestConfigModule in module_names
       end
 
-      test "all_keys returns combined config and settings keys" do
-        all_keys =
-          ConfigSettingsRegistry.all()
-          |> debug("keys")
-
-        assert is_map(all_keys)
-        assert Map.has_key?(all_keys, :config)
-        assert Map.has_key?(all_keys, :settings)
-
-        assert is_map(all_keys.config)
-        assert is_map(all_keys.settings)
-      end
-
       test "format_registry returns formatted registry data" do
         formatted =
           ConfigSettingsRegistry.format_registry()

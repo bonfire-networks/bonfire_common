@@ -300,12 +300,12 @@ defmodule Bonfire.Common.Settings do
         val -> val
       end
     end
+
+    defp get_for_process(keys, default), do: ProcessTree.get(keys, default: default)
   else
     defp get_settings(keys, default, otp_app, opts),
       do: do_get_settings(keys, default, otp_app, opts)
   end
-
-  def get_for_process(keys, default \\ nil), do: ProcessTree.get(keys, default: default)
 
   @default_process_override_namespaces [
     :bonfire_common,
@@ -971,7 +971,8 @@ defmodule Bonfire.Common.Settings do
       result = do_set_with_hooks(encrypted, opts)
 
       with {:ok, _} <- result,
-           :instance <- maybe_to_atom(opts[:scope] || e(attrs, :scope, nil)) do
+           # the scope the write was stored at, as the checks on declared keys resolve it (decision 4 of `team-docs/plans/settings-bug-batch-3.md`)
+           :instance <- scope_kind(attrs, opts) do
         Bonfire.Common.SettingsHookModule.apply_set_hooks(attrs)
       end
 
@@ -1475,7 +1476,7 @@ defmodule Bonfire.Common.Settings do
     instance_granted?(account, current_user(context), :configure)
   end
 
-  def check_scope(scope \\ nil, opts) do
+  defp check_scope(scope, opts) do
     case resolve_scope(scope || e(opts, :scope, nil), opts) do
       {:instance, _, _} ->
         # access is checked key by key, before the write gets here (`check_declared/2`): a declared key by its `access:` `edit:` verb, any other by `:configure`. `set_with_hooks/2` marks a write that passed with `:access_checked` (a caller's own is dropped), and anything else is refused, so a write that skipped those checks fails closed

@@ -933,14 +933,6 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp localise_entry(%{declared: declared} = entry), do: %{entry | declared: localise(declared)}
   defp localise_entry(entry), do: entry
 
-  @doc "Get all keys (both config and settings)"
-  def all do
-    %{
-      config: config(),
-      settings: settings()
-    }
-  end
-
   @doc "Format the registry for display/documentation"
   def format_registry do
     %{
@@ -1014,7 +1006,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp process_ast(ast, opts) do
     processor = opts[:processor] || (& &1)
     env = opts[:env]
-    on_error = opts[:on_error] || (&format_ast/1)
+    # called with the env too, as `evaluate_ast/2` and `simplified_ast/2` pass theirs
+    on_error = opts[:on_error] || fn ast, _opts -> format_ast(ast) end
     defer_l10n? = opts[:defer_l10n] == true
 
     try do
@@ -1233,9 +1226,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   # Helper to safely evaluate AST at compile time
-  def evaluate_ast(nil, _), do: nil
+  defp evaluate_ast(nil, _), do: nil
 
-  def evaluate_ast(ast, opts) do
+  defp evaluate_ast(ast, opts) do
     process_ast(
       ast,
       Keyword.put(opts, :on_error, fn failed_ast, opts ->
@@ -1282,21 +1275,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     |> Extend.simplify_ast()
   end
 
+  # as the compiler resolves it, so an alias's prefix (`Common.Settings` after `alias Bonfire.Common`) resolves too; `trace: false` as the module was compiled already
   defp use_alias(env, parts) do
-    env.aliases
-    |> Enum.filter(fn {as, _fqn} ->
-      Module.concat([as]) == Module.concat(parts)
-    end)
-    |> Enum.sort_by(fn {_as, fqn} ->
-      fqn
-      |> Module.split()
-      |> Enum.count()
-    end)
-    |> Enum.reverse()
-    |> Enum.at(0)
-    |> debug("result")
-    |> case do
-      nil ->
+    case Macro.Env.expand_alias(env, [], parts, trace: false) do
+      :error ->
         maybe_without_alias = Module.concat([Elixir] ++ parts)
 
         if Code.ensure_loaded?(maybe_without_alias) do
@@ -1305,7 +1287,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           :error
         end
 
-      {_as, fqn} ->
+      {:alias, fqn} ->
         fqn
     end
   end
