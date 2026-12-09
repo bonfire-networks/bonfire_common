@@ -240,6 +240,56 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     Settings.declare_instance_tab(:tab_probe, access: [edit: :invite, read: :mediate])
   end
 
+  # declared by an app of its own, for the per-extension page
+  defmodule AppDeclaring do
+    use Bonfire.Common.Config
+    use Bonfire.Common.Settings
+    use Bonfire.Common.Localise
+
+    def probes do
+      Settings.declare_and_get(
+        [name: l("Beta no category"), scopes: [:user, :instance], type: :boolean],
+        [:app_probe, :no_category],
+        false
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :app_probe_category,
+          name: l("Alpha with category"),
+          scopes: [:user, :instance],
+          type: :boolean
+        ],
+        [:app_probe, :with_category],
+        false
+      )
+
+      Settings.declare_and_get(
+        [name: l("Instance only"), scopes: [:instance], type: :boolean],
+        [:app_probe, :instance_only],
+        false
+      )
+
+      Settings.declare_and_get(
+        [
+          name: l("Read by mediate"),
+          scopes: [:instance],
+          access: [edit: :configure, read: :mediate],
+          type: :boolean
+        ],
+        [:app_probe, :mediate_reads],
+        false
+      )
+
+      # no `scopes:`: listed on no page
+      Settings.declare_and_get(
+        [name: l("No scopes"), type: :boolean],
+        [:app_probe, :no_scopes],
+        false
+      )
+    end
+  end
+
   defmodule Conflicting do
     use Bonfire.Common.Settings
 
@@ -378,7 +428,8 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
   # A6, `team-docs/plans/settings-bugs-a3-a6.md`: a row shows the default used while nothing is set, but only one it can show
   test "in_category gives each row a default of its declared type, the declaration's own first, and none for code" do
-    declared = &[category: :default_probe, name: &1, scopes: [:user], type: {:enum, [:calm, :loud]}]
+    declared =
+      &[category: :default_probe, name: &1, scopes: [:user], type: {:enum, [:calm, :loud]}]
 
     entries = %{
       [:default_probe, :literal] => %{declared: declared.("Literal"), default: :loud},
@@ -431,6 +482,80 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
                granted: fn _ -> false end
              ),
            "`access:` applies at instance scope only"
+  end
+
+  describe "the settings of an app" do
+    defp app_settings,
+      do:
+        ConfigSettingsRegistry.prepare_data_for_cache([
+          {:probe_app, [AppDeclaring]},
+          {:other_probe_app, [Declaring]}
+        ]).settings
+
+    defp app_rows(app, scope, opts) do
+      ConfigSettingsRegistry.in_app(app, scope, [entries: app_settings()] ++ opts)
+      |> Enum.map(fn {_keys, declaration, access} -> {declaration[:name], access} end)
+    end
+
+    test "in_app lists every key the app declares that a scope may store, with or without a category" do
+      assert [{"Alpha with category", :edit}, {"Beta no category", :edit}] ==
+               app_rows(:probe_app, :user, [])
+
+      assert [
+               {"Alpha with category", :edit},
+               {"Beta no category", :edit},
+               {"Instance only", :edit},
+               {"Read by mediate", :edit}
+             ] == app_rows(:probe_app, :instance, skip_boundary_check: true)
+
+      # control: a key of another app is listed under its own app
+      assert {"Layout", :edit} in app_rows(:other_probe_app, :user, [])
+      refute {"Beta no category", :edit} in app_rows(:other_probe_app, :user, [])
+
+      assert [] == app_rows(:no_such_app, :user, [])
+    end
+
+    test "in_app at instance scope follows each key's access" do
+      rows = &app_rows(:probe_app, :instance, granted: &1)
+
+      assert {"Read by mediate", :read} in rows.(&(&1 == :mediate))
+      refute {"Read by mediate", :edit} in rows.(&(&1 == :mediate))
+      assert [] == rows.(fn _ -> false end)
+    end
+
+    test "apps lists the apps with a key the viewer may see at a scope" do
+      settings = app_settings()
+
+      assert [:other_probe_app, :probe_app] ==
+               ConfigSettingsRegistry.apps(:user, entries: settings) |> Enum.sort()
+
+      assert [:other_probe_app, :probe_app] ==
+               ConfigSettingsRegistry.apps(:instance,
+                 entries: settings,
+                 granted: fn _ -> true end
+               )
+               |> Enum.sort()
+
+      assert [] == ConfigSettingsRegistry.apps(:instance, entries: settings)
+
+      # a viewer holding only `:mediate` reads one key of the app
+      assert [:probe_app] ==
+               ConfigSettingsRegistry.apps(:instance,
+                 entries:
+                   Map.filter(settings, fn {_keys, entry} ->
+                     entry.declared[:app] == :probe_app
+                   end),
+                 granted: &(&1 == :mediate)
+               )
+    end
+
+    test "a search result carries the app that declares it" do
+      docs =
+        ConfigSettingsRegistry.prepare_data_for_cache([{:probe_app, [AppDeclaring]}]).search_docs
+
+      assert %{app: :probe_app} =
+               Enum.find(docs.user, &(&1.kind == :setting and &1.name == "Beta no category"))
+    end
   end
 
   test "a read naming its otp_app is registered under that app" do

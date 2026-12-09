@@ -131,6 +131,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           category: declared[:category],
           path: category_tree[declared[:category]][:path],
           declared_in: declared[:declared_in],
+          app: declared[:app],
           name: declared[:name],
           description: declared[:description],
           keywords: declared[:keywords],
@@ -311,7 +312,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       |> Enum.filter(&Map.has_key?(&1, :declaration))
       |> Enum.map(fn entry ->
         %{
-          declaration: evaluate_declaration(entry.declaration, entry.env),
+          declaration:
+            entry.declaration
+            |> evaluate_declaration(entry.env)
+            |> with_declaring_app(entry[:declaring_app]),
           written_keys: entry.written_keys,
           at: at(entry.env)
         }
@@ -361,6 +365,12 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       opts: evaluate(entry[:opts], env)
     }
   end
+
+  # the app whose modules were scanned for the declaration, kept as `app:`: the extension whose settings page lists the key
+  defp with_declaring_app(declaration, app) when is_list(declaration) and not is_nil(app),
+    do: Keyword.put(declaration, :app, app)
+
+  defp with_declaring_app(declaration, _app), do: declaration
 
   # where an env or a read site's location is
   defp at(env_or_location), do: Map.take(env_or_location, [:module, :file, :line])
@@ -473,10 +483,11 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       )
 
     # Collect all registered keys
-    Enum.flat_map(modules_with_keys, fn {_app, k_modules} ->
+    Enum.flat_map(modules_with_keys, fn {app, k_modules} ->
       Enum.flat_map(k_modules, fn module ->
         try do
-          module.__bonfire_config_keys__()
+          # the app that holds the module, for the page of the extension that declares a key
+          Enum.map(module.__bonfire_config_keys__(), &Map.put(&1, :declaring_app, app))
         rescue
           e ->
             error(e)
@@ -692,18 +703,47 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     * `entries:` - the settings to list instead of the registry's (`prepare_data_for_cache/1`'s `settings`, for tests).
   """
   def in_category(slug, scope, opts \\ []) when is_atom(slug) and is_list(opts) do
+    rows_where(scope, opts, &(&1[:category] == slug))
+    |> with_row_access(scope, opts)
+    |> localised_and_sorted()
+  end
+
+  @doc """
+  The declared settings of an extension (the app whose modules declare them) that may be stored at `scope`, for its settings page: the rows of `in_category/3` for every key the app declares, with a category or without one. Same options, and the same `{keys, declaration, access}` rows.
+  """
+  def in_app(app, scope, opts \\ []) when is_atom(app) and is_list(opts) do
+    rows_where(scope, opts, &(&1[:app] == app))
+    |> with_row_access(scope, opts)
+    |> localised_and_sorted()
+  end
+
+  @doc """
+  The apps that declare at least one setting that may be stored at `scope` and that the viewer may see (`in_app/3`'s rows), for a nav to link to their settings pages. Same options as `in_category/3`. One pass over the settings, without translating or working out defaults.
+  """
+  def apps(scope, opts \\ []) when is_list(opts) do
+    rows_where(scope, opts, &(&1[:app] != nil), fn declaration, _default -> declaration end)
+    |> with_row_access(scope, opts)
+    |> Enum.map(fn {_keys, declaration, _access} -> declaration[:app] end)
+    |> Enum.uniq()
+  end
+
+  # the keys, with their declarations, that `keep?` accepts among those a `scope` may store (a `:*` key has no single value to show)
+  defp rows_where(scope, opts, keep?, prepare \\ &with_row_default/2) do
     (opts[:entries] || settings())
     |> Enum.flat_map(fn {keys, entry} ->
       declaration = entry[:declared]
 
-      if is_list(declaration) and declaration[:category] == slug and :* not in keys and
+      if is_list(declaration) and keep?.(declaration) and :* not in keys and
            is_list(declaration[:scopes]) and
            Bonfire.Common.Settings.scope_allowed?(declaration[:scopes], scope),
          # the read site's default rides in the declaration, for a row to show the value used while nothing is set
-         do: [{keys, with_row_default(declaration, entry[:default])}],
+         do: [{keys, prepare.(declaration, entry[:default])}],
          else: []
     end)
-    |> with_row_access(scope, opts)
+  end
+
+  defp localised_and_sorted(rows_with_access) do
+    rows_with_access
     |> Enum.map(fn {keys, declaration, access} -> {keys, localise(declaration), access} end)
     |> Enum.sort_by(fn {_keys, declaration, _access} -> to_string(declaration[:name]) end)
   end
