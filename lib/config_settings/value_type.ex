@@ -84,9 +84,10 @@ defmodule Bonfire.Common.Settings.ValueType do
   def cast({:enum, values}, value, _opts) do
     text = to_text(value)
 
-    case Enum.find(values, &(&1 == value or (is_binary(text) and to_text(&1) == text))) do
+    case Enum.find(values, &(&1 == value or (is_binary(text) and enum_text(&1) == text))) do
       nil ->
-        {:error, l("must be one of: %{values}", values: Enum.map_join(values, ", ", &to_text/1))}
+        {:error,
+         l("must be one of: %{values}", values: Enum.map_join(values, ", ", &enum_text/1))}
 
       declared ->
         {:ok, declared}
@@ -193,6 +194,10 @@ defmodule Bonfire.Common.Settings.ValueType do
   defp to_text(value) when is_atom(value), do: Atom.to_string(value)
   defp to_text(value) when is_integer(value) or is_float(value), do: to_string(value)
   defp to_text(_), do: nil
+
+  # a form sends a declared enum value as text, so a boolean one (autoplay's `[true, false]`) is matched by its text; `to_text/1` keeps refusing booleans, since `true` is not a `:string`
+  defp enum_text(value) when is_boolean(value), do: to_string(value)
+  defp enum_text(value), do: to_text(value)
 
   defp trim(text) when is_binary(text), do: String.trim(text)
   defp trim(other), do: other

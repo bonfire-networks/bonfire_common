@@ -38,6 +38,14 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
     assert message =~ "minimal, masthead"
   end
 
+  test "a boolean enum value is stored as declared when a form sends it as text" do
+    assert {:ok, true} = ValueType.cast({:enum, [true, false]}, "true")
+    assert {:ok, false} = ValueType.cast({:enum, [true, false]}, "false")
+    assert {:ok, false} = ValueType.cast({:enum, [true, false]}, false)
+    assert {:error, message} = ValueType.cast({:enum, [true, false]}, "maybe")
+    assert message =~ "true, false"
+  end
+
   test "atom takes an existing atom or its text" do
     assert {:ok, :masthead} = ValueType.cast(:atom, "masthead")
     assert {:error, _} = ValueType.cast(:atom, "no_atom_by_this_name_exists_here")
