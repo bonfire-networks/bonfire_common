@@ -158,9 +158,7 @@ defmodule Bonfire.Common.Import do
 
   def instance_admin?(user),
     do:
-      Utils.maybe_apply(Bonfire.Boundaries, :can?, [user, :configure, :instance],
-        fallback_return: false
-      ) == true
+      Bonfire.Common.Settings.can_configure_instance?(user)
 
   # The picked items' options, as `key: true | false`: ticked or not among the options offered to `user`, matched as strings so a form's values never become atoms. An option `user` isn't offered (eg. an admin's) is left out, even when sent.
   defp option_flags(items, keys, ticked, user) do
