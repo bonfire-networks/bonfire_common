@@ -225,34 +225,26 @@ defmodule Bonfire.Common.Media do
   def avatar_url(%{icon: %{id: _} = media}, opts) do
     debug(media, "avatar_url: icon.id struct")
 
-    (Utils.maybe_apply(Files.IconUploader, :permanent_url, [media, nil, opts],
-       fallback_return: nil
-     ) || avatar_fallback())
+    (permanent_url(Files.IconUploader, media, opts) || avatar_fallback())
     |> debug("avatar_url: icon.id result")
   end
 
   def avatar_url(%{icon_id: icon_id}, opts) when is_binary(icon_id) do
     debug(icon_id, "avatar_url: icon_id")
 
-    Utils.maybe_apply(Files.IconUploader, :permanent_url, [icon_id, nil, opts],
-      fallback_return: nil
-    ) || avatar_fallback()
+    permanent_url(Files.IconUploader, icon_id, opts) || avatar_fallback()
   end
 
   def avatar_url(%{path: _} = media, opts) do
     debug(media, "avatar_url: path")
 
-    Utils.maybe_apply(Files.IconUploader, :permanent_url, [media, nil, opts],
-      fallback_return: nil
-    ) || avatar_fallback()
+    permanent_url(Files.IconUploader, media, opts) || avatar_fallback()
   end
 
   def avatar_url(%{file: _} = media, opts) do
     debug(media, "avatar_url: file")
 
-    Utils.maybe_apply(Files.IconUploader, :permanent_url, [media, nil, opts],
-      fallback_return: nil
-    ) || avatar_fallback()
+    permanent_url(Files.IconUploader, media, opts) || avatar_fallback()
   end
 
   def avatar_url(%{icon: url}, _opts) when is_binary(url) do
@@ -336,11 +328,7 @@ defmodule Bonfire.Common.Media do
   def image_url(%{profile: %{image: _} = profile}, opts), do: image_url(profile, opts)
   def image_url(%{image: %{url: url}}, _opts) when is_binary(url), do: url
 
-  def image_url(%{icon: %{path: "http" <> _ = url}}, _opts) do
-    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
-      do: url,
-      else: nil
-  end
+  def image_url(%{icon: %{path: "http" <> _ = url}}, _opts), do: url_if_image(url)
 
   def image_url(%{image: %{id: _} = media}, opts),
     do:
@@ -348,23 +336,11 @@ defmodule Bonfire.Common.Media do
         fallback_return: nil
       )
 
-  def image_url(%{path: "http" <> _ = url} = _media, _opts) do
-    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
-      do: url,
-      else: nil
-  end
+  def image_url(%{path: "http" <> _ = url} = _media, _opts), do: url_if_image(url)
 
   def image_url(%{path: _} = media, opts) do
-    url =
-      Utils.maybe_apply(Files.ImageUploader, :remote_url, [media, nil, opts],
-        fallback_return: nil
-      )
-
-    if Utils.maybe_apply(Files, :has_extension?, [url || "", @image_exts],
-         fallback_return: false
-       ),
-       do: url,
-       else: nil
+    Utils.maybe_apply(Files.ImageUploader, :remote_url, [media, nil, opts], fallback_return: nil)
+    |> url_if_image()
   end
 
   def image_url(%{image_id: image_id}, opts) when is_binary(image_id),
@@ -430,35 +406,22 @@ defmodule Bonfire.Common.Media do
 
   def banner_url(%{image: %{url: url}}, _opts) when is_binary(url), do: url
 
-  def banner_url(%{image: %{path: "http" <> _ = url}}, _opts) do
-    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
-      do: url,
-      else: nil
-  end
+  def banner_url(%{image: %{path: "http" <> _ = url}}, _opts), do: url_if_image(url)
 
-  def banner_url(%{path: "http" <> _ = url} = _media, _opts) do
-    if Utils.maybe_apply(Files, :has_extension?, [url, @image_exts], fallback_return: false),
-      do: url,
-      else: nil
-  end
+  def banner_url(%{path: "http" <> _ = url} = _media, _opts), do: url_if_image(url)
 
   def banner_url(%{image: %{id: _} = media}, opts),
-    do:
-      Utils.maybe_apply(Files.BannerUploader, :permanent_url, [media, nil, opts],
-        fallback_return: nil
-      )
+    do: permanent_url(Files.BannerUploader, media, opts)
 
   def banner_url(%{path: path} = media, opts) when is_binary(path),
-    do:
-      Utils.maybe_apply(Files.BannerUploader, :permanent_url, [media, nil, opts],
-        fallback_return: nil
-      )
+    do: permanent_url(Files.BannerUploader, media, opts)
+
+  # a stored file with a locator and no `path` (eg. an upload to S3)
+  def banner_url(%{file: _} = media, opts),
+    do: permanent_url(Files.BannerUploader, media, opts)
 
   def banner_url(%{image_id: image_id}, opts) when is_binary(image_id),
-    do:
-      Utils.maybe_apply(Files.BannerUploader, :permanent_url, [image_id, nil, opts],
-        fallback_return: nil
-      )
+    do: permanent_url(Files.BannerUploader, image_id, opts)
 
   def banner_url(%{image: url}, _opts) when is_binary(url), do: url
   def banner_url(%{profile: profile}, opts), do: banner_url(profile, opts)
@@ -474,10 +437,20 @@ defmodule Bonfire.Common.Media do
     do: Config.get([:ui, :default_images, :banner], default, name: l("Default banner image"))
 
   def emoji_url(media, opts \\ []),
+    do: permanent_url(Files.EmojiUploader, media, opts)
+
+  defp permanent_url(uploader, media_or_id, opts),
     do:
-      Utils.maybe_apply(Files.EmojiUploader, :permanent_url, [media, nil, opts],
-        fallback_return: nil
-      )
+      Utils.maybe_apply(uploader, :permanent_url, [media_or_id, nil, opts], fallback_return: nil)
+
+  # the url, only if it has an image file extension
+  defp url_if_image(url) do
+    if Utils.maybe_apply(Files, :has_extension?, [url || "", @image_exts],
+         fallback_return: false
+       ),
+       do: url,
+       else: nil
+  end
 
   @doc """
   Determines the dominant color for a given user’s avatar or banner.
