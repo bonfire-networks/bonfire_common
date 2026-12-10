@@ -224,10 +224,13 @@ defmodule Bonfire.Common.HTTP do
     end
   end
 
+  @doc "Like `get/3`, cached by URL for 12 hours unless `expire:` or `expire_hr:` says otherwise. `request_options:` are passed on to the request (see `request/5`), e.g. `[ssrf_check: false]` for a service the admin configured."
   def get_cached(url, opts \\ []) do
+    {request_options, opts} = Keyword.pop(opts, :request_options, [])
+
     Cache.maybe_apply_cached(
-      &get/1,
-      [url],
+      &get/3,
+      [url, [], request_options],
       opts
       |> Keyword.put_new_lazy(:cache_key, fn ->
         "fetched:#{url}"
@@ -239,12 +242,14 @@ defmodule Bonfire.Common.HTTP do
     )
   end
 
-  @doc "Like `get_body/3`, cached, but returns the body or `nil` (a failed fetch is cached for a short time only, as an error tuple)."
+  @doc "Like `get_body/3`, cached, but returns the body or `nil` (a failed fetch is cached for a short time only, as an error tuple). `request_options:` are passed on to the request, as in `get_cached/2`."
   def get_cached_body(url, opts \\ []) do
+    {request_options, opts} = Keyword.pop(opts, :request_options, [])
+
     result =
       Cache.maybe_apply_cached(
-        &get_body/1,
-        [url],
+        &get_body/3,
+        [url, [], request_options],
         opts
         |> Keyword.put_new_lazy(:cache_key, fn ->
           "fetched_body:#{url}"

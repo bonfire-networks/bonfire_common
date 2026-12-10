@@ -52,4 +52,23 @@ defmodule Bonfire.Common.HTTP.GetBodyTest do
     assert "the body" = HTTP.get_cached_body("http://example.com/cached-ok")
     assert is_nil(HTTP.get_cached_body("http://example.com/missing"))
   end
+
+  # each URL is used once (the query string only makes the cache key unique), so no test reads another's cached result
+  test "get_cached_body passes request_options on to the request" do
+    assert "the body" =
+             HTTP.get_cached_body("http://example.com/redirect?body-with-option",
+               request_options: [follow_redirects: 2]
+             )
+
+    assert is_nil(HTTP.get_cached_body("http://example.com/redirect?body-without-option"))
+  end
+
+  test "get_cached passes request_options on to the request" do
+    assert {:ok, %{status: 200}} =
+             HTTP.get_cached("http://example.com/redirect?env-with-option",
+               request_options: [follow_redirects: 2]
+             )
+
+    assert {:ok, %{status: 302}} = HTTP.get_cached("http://example.com/redirect?env-without-option")
+  end
 end
