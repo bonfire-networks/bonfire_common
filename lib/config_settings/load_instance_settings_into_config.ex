@@ -29,6 +29,7 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
   def load_config() do
     settings =
       Settings.load_instance_settings()
+      |> drop_empty_maps()
       |> Enums.maybe_to_keyword_list(true, false)
 
     if settings do
@@ -55,6 +56,36 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
       {:ok, %{skip: "No settings to load"}}
     end
   end
+
+  @doc """
+  Removes empty maps, at any depth, from stored settings: an empty map is a module or group with nothing saved, and put into Config it would replace that key's whole config, defaults included. Other empty values (`""`, `[]`) are kept, as someone may have saved them.
+
+      iex> drop_empty_maps(%{bonfire_common: %{Some.Module => %{}, other: %{a: ""}}})
+      %{bonfire_common: %{other: %{a: ""}}}
+
+      iex> drop_empty_maps(%{app: %{list: []}})
+      %{app: %{list: []}}
+
+      iex> drop_empty_maps([bonfire_common: %{Some.Module => %{}}, other_app: [key: 1]])
+      [other_app: [key: 1]]
+  """
+  def drop_empty_maps(%{} = map) when not is_struct(map) do
+    map
+    |> Enum.map(fn {k, v} -> {k, drop_empty_maps(v)} end)
+    |> Enum.reject(fn {_k, v} -> v == %{} end)
+    |> Map.new()
+  end
+
+  def drop_empty_maps([{_, _} | _] = keyword) do
+    if Keyword.keyword?(keyword),
+      do:
+        keyword
+        |> Enum.map(fn {k, v} -> {k, drop_empty_maps(v)} end)
+        |> Enum.reject(fn {_k, v} -> v == %{} end),
+      else: keyword
+  end
+
+  def drop_empty_maps(other), do: other
 
   defp reassert_instance_tuning do
     Bonfire.Common.Utils.maybe_apply(

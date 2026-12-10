@@ -9,6 +9,7 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
 
   alias Bonfire.Common.ExtensionBehaviour
   alias Bonfire.Common.Settings
+  require Bonfire.Common.Settings
 
   # follows its path when it is written, and does not process what is read
   defmodule FakeSetOnly do
@@ -80,6 +81,14 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
 
   defp read(user, otp_app, keys),
     do: Settings.__get__(keys, nil, current_user: user, otp_app: otp_app)
+
+  # the user's own value is reloaded from the database, without the instance's under it
+  defp stored_at_instance(keys), do: Settings.get(keys, nil, :instance)
+
+  defp stored_for_user(user, keys) do
+    user = Bonfire.Common.Repo.maybe_preload(user, :settings, force: true)
+    Settings.get(keys, nil, current_user: user, one_scope_only: true)
+  end
 
   describe "settings load hooks" do
     test "a hook's return value is what a read of its path gives, and the stored value stays as written" do
@@ -214,6 +223,10 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
                )
 
       assert_received {:set, FakeSetOnly, [:bonfire_common, :set_probe], %{on: true}}
+
+      # the hook's scope must be the scope the value was stored at
+      assert stored_at_instance([:bonfire_common, :set_probe, :on]) == true
+      assert stored_for_user(user, [:bonfire_common, :set_probe, :on]) == nil
     end
 
     test "a write whose attrs say user and opts say instance is stored for the user, so it is not called" do
@@ -227,6 +240,10 @@ defmodule Bonfire.Common.SettingsHookModuleTest do
                  current_user: user,
                  skip_boundary_check: true
                )
+
+      # positive first, so refuting the hook below says something
+      assert stored_for_user(user, [:bonfire_common, :set_probe, :on]) == false
+      assert stored_at_instance([:bonfire_common, :set_probe, :on]) == nil
 
       refute_received {:set, _, _, _}
     end

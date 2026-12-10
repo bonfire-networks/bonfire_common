@@ -129,12 +129,14 @@ defmodule Bonfire.Common.SecretSettingsTest do
     end
 
     test "a value that is the name of an atom that exists is stored encrypted too, as the text it is" do
-      # `put/3` turns such a text into the atom
-      assert is_atom(:stored)
       assert {:ok, _} = put_instance(@secret_key, "stored")
 
       refute Jason.encode!(stored_json()) =~ "stored\""
       assert "stored" == Settings.get(@secret_key, nil, @secret_opts) |> Secret.reveal()
+
+      # control: for a key that isn't secret, `put/3` turns such a text into the atom
+      assert {:ok, _} = put_instance(@plain_key, "stored")
+      assert :stored == Settings.get(@plain_key, nil, scope: :instance)
     end
 
     test "the layers: the environment variable, then the stored value over it, and removing it falls back" do
@@ -203,6 +205,16 @@ defmodule Bonfire.Common.SecretSettingsTest do
     end
   end
 
+  defmodule SecretReader do
+    use Bonfire.Common.Settings
+
+    def api_key,
+      do: Settings.get([:bonfire_common, :secret_registry_probe, :api_key], nil, type: :secret)
+  end
+
+  # a read site in app code (`Bonfire.Common.Media`), to tell a registry built from the app from an empty one
+  @app_read_site [Bonfire.UI.Common.AvatarLive, :hide_avatars]
+
   describe "the registry" do
     test "builds from every read site of the app, including an alias that starts with __MODULE__" do
       assert %{module: "__MODULE__.PostgresApplier"} =
@@ -210,15 +222,30 @@ defmodule Bonfire.Common.SecretSettingsTest do
                  {:__aliases__, [], [{:__MODULE__, [], nil}, :PostgresApplier]}
                )
 
-      assert %{secrets: %{}} = ConfigSettingsRegistry.cached_data()
+      # a known app read site, so an empty registry fails
+      ConfigSettingsRegistry.populate()
+      assert %{secrets: secrets} = ConfigSettingsRegistry.cached_data()
+      assert is_map(secrets)
+      assert Map.has_key?(ConfigSettingsRegistry.settings(), Config.keys_tree(@app_read_site))
+
+      # a read site with `type: :secret` makes its key a secret (the setup puts the original registry back)
+      ConfigSettingsRegistry.populate([{:test_app, [SecretReader]}])
+
+      assert ConfigSettingsRegistry.secret?(
+               Config.keys_tree([:bonfire_common, :secret_registry_probe, :api_key])
+             )
     end
 
     test "is built on first use, so a secret written before anything built it is still encrypted" do
       :persistent_term.erase(ConfigSettingsRegistry)
 
-      # a secret read site of app code, not of this file: one that is in the registry whichever way it is built
-      assert %{} = ConfigSettingsRegistry.secrets()
-      assert is_map(:persistent_term.get(ConfigSettingsRegistry))
+      # control: nothing is built until it is used
+      assert :not_built == :persistent_term.get(ConfigSettingsRegistry, :not_built)
+
+      assert is_map(ConfigSettingsRegistry.secrets())
+
+      # the first use built it from the app's read sites
+      assert Map.has_key?(ConfigSettingsRegistry.settings(), Config.keys_tree(@app_read_site))
     end
   end
 end

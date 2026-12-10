@@ -11,6 +11,8 @@ defmodule Bonfire.Common.ConfigTest do
   doctest Bonfire.Common.Opts, import: false
   doctest Bonfire.Common.Config, import: true
   doctest Bonfire.Common.Settings, import: true
+  doctest Bonfire.Common.ConfigSettingsRegistry, import: false
+  doctest Bonfire.Common.Settings.LoadInstanceConfig, only: [drop_empty_maps: 1], import: true
 
   alias Bonfire.Common.EnvConfig
   doctest Bonfire.Common.EnvConfig, import: false

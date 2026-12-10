@@ -54,6 +54,10 @@ defmodule Bonfire.Common.Settings.Calm.InstanceTuningPostgresTest do
     Config.put([InstanceTuning, :knobs], %{})
     Config.put([InstanceTuning, :overrides], %{})
 
+    # `reset_to_defaults/0` commits outside the sandbox and leaves an empty `InstanceTuning` map in the instance's settings row, which every later test boot loads into the config
+    instance_row = instance_settings_row()
+    on_exit(fn -> restore_instance_settings_row(instance_row) end)
+
     on_exit(fn ->
       reset_knob!()
       InstanceTuning.reset_baseline()
@@ -134,6 +138,34 @@ defmodule Bonfire.Common.Settings.Calm.InstanceTuningPostgresTest do
   end
 
   # ── helpers ─────────────────────────────────────────────────────────────────
+
+  # read as the column's text, so it is put back byte for byte rather than through the JSON serde
+  defp instance_settings_row do
+    Repo.one(
+      from(s in Bonfire.Data.Identity.Settings,
+        where: s.id == ^Bonfire.Common.Settings.instance_scope(),
+        select: fragment("?::text", s.json)
+      )
+    )
+  end
+
+  defp restore_instance_settings_row(nil) do
+    Repo.delete_all(
+      from(s in Bonfire.Data.Identity.Settings,
+        where: s.id == ^Bonfire.Common.Settings.instance_scope()
+      )
+    )
+  end
+
+  defp restore_instance_settings_row(json) do
+    Repo.update_all(
+      from(s in Bonfire.Data.Identity.Settings,
+        where: s.id == ^Bonfire.Common.Settings.instance_scope(),
+        update: [set: [json: fragment("(?::text)::jsonb", ^json)]]
+      ),
+      []
+    )
+  end
 
   # block until a reloaded value is actually being served, so the assertions after it are testing
   # behaviour rather than timing

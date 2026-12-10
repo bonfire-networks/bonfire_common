@@ -727,6 +727,22 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     |> Enum.uniq()
   end
 
+  @doc """
+  Whether a category has at least one declared setting storable at `scope` (`:user`, `:account` or `:instance`), so a scope switcher links only to pages with rows and a page knows it is empty. Checks the scope only, not what the viewer may do with the rows (`in_category/3` does), as it is about whether the page exists. Skips translating and defaults, like `apps/2`. `entries:` replaces the registry's settings, as in `in_category/3`.
+
+      iex> entries = [{[:my_app, :limit], %{declared: [category: :posting, scopes: [:instance]]}}]
+      iex> Bonfire.Common.ConfigSettingsRegistry.category_has_rows?(:posting, :instance, entries: entries)
+      true
+      iex> Bonfire.Common.ConfigSettingsRegistry.category_has_rows?(:posting, :user, entries: entries)
+      false
+      iex> Bonfire.Common.ConfigSettingsRegistry.category_has_rows?(:registration, :instance, entries: entries)
+      false
+  """
+  def category_has_rows?(slug, scope, opts \\ []) when is_atom(slug) and is_list(opts) do
+    rows_where(scope, opts, &(&1[:category] == slug), fn declaration, _default -> declaration end) !=
+      []
+  end
+
   # the keys, with their declarations, that `keep?` accepts among those a `scope` may store (a `:*` key has no single value to show)
   defp rows_where(scope, opts, keep?, prepare \\ &with_row_default/2) do
     (opts[:entries] || settings())
@@ -830,10 +846,14 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   # how the texts to match, and the term, are made comparable
   defp fold(text), do: text |> to_string() |> String.downcase()
 
-  # The documents of every scope, translated for the current language, each with its texts ready to match. For the cached registry they are kept in a `:persistent_term` per language, with the stamp of the build they were made from: translating is the expensive part of a search, and a rebuilt registry (in dev) gets a new stamp.
+  # Cached in a `:persistent_term` per language with the registry's build stamp, as translating is the costly part of a search and a dev rebuild gets a new stamp. The key is what translation reads (Gettext locale and the viewer's fallback languages), not the CLDR locale, so a viewer never gets the strings of whoever searched first.
   defp search_index(nil) do
     data = cached_data()
-    key = {__MODULE__, :search, Bonfire.Common.Localise.get_locale_id()}
+
+    key =
+      {__MODULE__, :search, Gettext.get_locale(Bonfire.Common.Localise.Gettext),
+       Process.get(Bonfire.Common.Localise.Gettext.Fallback.extras_key())}
+
     stamp = Map.get(data, :stamp)
 
     case :persistent_term.get(key, nil) do

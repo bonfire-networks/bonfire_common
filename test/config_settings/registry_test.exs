@@ -189,9 +189,9 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         # Get the cached data
         data = ConfigSettingsRegistry.cached_data()
 
-        assert is_map(data)
-        assert Map.has_key?(data, :config)
-        assert Map.has_key?(data, :settings)
+        # so an empty registry fails
+        assert Map.has_key?(data.config, [:bonfire_common, :max_user_images_file_size])
+        assert Map.has_key?(data.settings, Config.keys_tree([:ui, :date_time_format]))
       end
     end
 
@@ -250,19 +250,18 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
           ConfigSettingsRegistry.format_registry()
           |> debug("formatted")
 
-        assert is_map(formatted)
-        assert Map.has_key?(formatted, :config)
-        assert Map.has_key?(formatted, :settings)
-
         assert is_list(formatted.config)
         assert is_list(formatted.settings)
 
-        # Check that the first config entry has the expected format
-        config_entry = List.first(formatted.config)
-        assert is_map(config_entry)
-        assert Map.has_key?(config_entry, :keys)
-        assert Map.has_key?(config_entry, :default)
-        assert Map.has_key?(config_entry, :locations)
+        # a known key from `test_modules/0`, not whichever entry comes first
+        assert %{default: 5, locations: [location]} =
+                 Enum.find(
+                   formatted.config,
+                   &(&1.keys == [:bonfire_common, :max_user_images_file_size])
+                 )
+
+        assert %{default: 5} = location
+        assert location.module == inspect(TestConfigModule)
       end
     end
 
@@ -340,6 +339,40 @@ if Code.ensure_loaded?(Bonfire.UI.Common) do
         assert Keyword.get(options, :long) == "Long"
       end
     end
+
+    # not async, as it reads and writes the global registry's `persistent_term` search index
+    describe "search" do
+      test "translates the registry's docs once per language, and keeps them" do
+        # the index is kept per Gettext locale and fallback languages
+        locale = search_key()
+        assert is_list(ConfigSettingsRegistry.search("zzqx", :user))
+
+        assert {stamp, %{user: _, account: _, instance: _} = index} =
+                 :persistent_term.get(locale)
+
+        assert stamp == ConfigSettingsRegistry.cached_data().stamp
+
+        ConfigSettingsRegistry.search("zzqx", :user)
+
+        assert :erts_debug.same(
+                 index,
+                 elem(:persistent_term.get(locale), 1)
+               ),
+               "a second search reads the kept index"
+
+        Bonfire.Common.Localise.put_locale("fr")
+        other = search_key()
+        assert other != locale, "control: the language changed"
+
+        ConfigSettingsRegistry.search("zzqx", :user)
+        assert {^stamp, _} = :persistent_term.get(other)
+      end
+    end
+
+    defp search_key,
+      do:
+        {ConfigSettingsRegistry, :search, Gettext.get_locale(Bonfire.Common.Localise.Gettext),
+         Process.get(Bonfire.Common.Localise.Gettext.Fallback.extras_key())}
 
     # Function to expose test modules to the mock
     def test_modules do

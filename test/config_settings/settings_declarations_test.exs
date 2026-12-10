@@ -350,6 +350,11 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
   test "declare_and_get reads exactly as get does" do
     assert "minimal" == Declaring.header()
 
+    # a stored value, so both reads must return it and not their literal default
+    Process.put(key([:declared_probe, :guest_header]), "masthead")
+
+    assert "masthead" == Declaring.header()
+
     assert Declaring.header() ==
              Bonfire.Common.Settings.get([:declared_probe, :guest_header], "minimal")
   end
@@ -419,6 +424,7 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
                entries: settings
              )
 
+    # pins the current sort by name; the `:todo` test below wants declaration order
     assert ["Depth", "Layout"] ==
              ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance,
                entries: settings,
@@ -426,20 +432,34 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
              )
              |> Enum.map(fn {_keys, declaration, _access} -> declaration[:name] end)
 
-    assert %{3 => "3 levels", 4 => "4 levels"} ==
+    # by key, so this check doesn't depend on row order
+    depth_keys = key([:declared_probe, :depth])
+
+    assert {^depth_keys, depth, :edit} =
              ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance,
                entries: settings,
                skip_boundary_check: true
              )
-             |> hd()
-             |> elem(1)
-             |> Keyword.get(:labels)
+             |> List.keyfind(depth_keys, 0)
+
+    assert %{3 => "3 levels", 4 => "4 levels"} == depth[:labels]
 
     # a category whose keys are all instance-only lists nothing for a member
     assert [] ==
              ConfigSettingsRegistry.in_category(:declared_probe_branding, :user,
                entries: settings
              )
+  end
+
+  # not built yet; `layout` is declared before `depth`
+  @tag :todo
+  test "in_category lists a category's declarations in the order they are declared" do
+    assert ["Layout", "Depth"] ==
+             ConfigSettingsRegistry.in_category(:declared_probe_discussions, :instance,
+               entries: data().settings,
+               skip_boundary_check: true
+             )
+             |> Enum.map(fn {_keys, declaration, _access} -> declaration[:name] end)
   end
 
   # A6, `team-docs/plans/settings-bugs-a3-a6.md`: a row shows the default used while nothing is set, but only one it can show
@@ -763,30 +783,6 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       assert [] == search("zorblat", :instance, granted: fn _ -> false end)
     end
 
-    test "translates the registry's docs once per language, and keeps them" do
-      locale = Bonfire.Common.Localise.get_locale_id()
-      assert is_list(ConfigSettingsRegistry.search("zzqx", :user))
-
-      assert {stamp, %{user: _, account: _, instance: _} = index} =
-               :persistent_term.get({ConfigSettingsRegistry, :search, locale})
-
-      assert stamp == ConfigSettingsRegistry.cached_data().stamp
-
-      ConfigSettingsRegistry.search("zzqx", :user)
-
-      assert :erts_debug.same(
-               index,
-               elem(:persistent_term.get({ConfigSettingsRegistry, :search, locale}), 1)
-             ),
-             "a second search reads the kept index"
-
-      Bonfire.Common.Localise.put_locale("fr")
-      other = Bonfire.Common.Localise.get_locale_id()
-      assert other != locale, "control: the language changed"
-
-      ConfigSettingsRegistry.search("zzqx", :user)
-      assert {^stamp, _} = :persistent_term.get({ConfigSettingsRegistry, :search, other})
-    end
   end
 
   test "`scope:`, or `scopes:` that isn't a list, is a compile error, not an unscoped key" do

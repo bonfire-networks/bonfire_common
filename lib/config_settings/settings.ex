@@ -637,7 +637,11 @@ defmodule Bonfire.Common.Settings do
       Bonfire.Common.Settings.Baseline.restore(opts[:otp_app], delete_key)
     else
       # Config never re-runs load hooks on read, so what goes in is the hooked copy (the database keeps the raw data)
-      hooked = Bonfire.Common.SettingsHookModule.apply_hooks(new_data)
+      # the whole record goes back into Config, where an empty map (a module with nothing saved) would wipe that module's config
+      hooked =
+        new_data
+        |> Bonfire.Common.SettingsHookModule.apply_hooks()
+        |> Bonfire.Common.Settings.LoadInstanceConfig.drop_empty_maps()
       # what the stored settings are about to overwrite is kept, so removing one can put it back
       Bonfire.Common.Settings.Baseline.snapshot(hooked, opts[:stored_before])
 
@@ -1258,58 +1262,21 @@ defmodule Bonfire.Common.Settings do
   end
 
   # TODO: find a better, more pluggable way to add hooks to settings
+  # ACLs and search index are updated only after `do_set/2` stored the value (it checks the scope) and only for the profiles that scope covers, so a refused write, or one for someone else, leaves the signed-in profile alone. An instance value is only new users' default, so it changes no one's ACLs.
   defp do_set_with_hooks(
-         %{Bonfire.Me.Users => %{undiscoverable: true}} = attrs,
+         %{Bonfire.Me.Users => %{undiscoverable: undiscoverable}} = attrs,
          opts
        ) do
-    current_user = current_user_required!(opts)
-
-    # TODO: move this code somewhere else
-
-    maybe_apply(Bonfire.Search, :maybe_unindex, [current_user])
-    |> debug("deleetd?")
-
-    maybe_apply(
-      Bonfire.Boundaries.Controlleds,
-      :remove_acls,
-      [current_user, :everyone_may_see_read, [skip_boundary_check: true]],
-      fallback_return: nil
-    )
-
-    maybe_apply(
-      Bonfire.Boundaries.Controlleds,
-      :add_acls,
-      [current_user, :everyone_may_read, [skip_boundary_check: true]],
-      fallback_return: nil
-    )
-
     result = do_set(attrs, opts)
-    maybe_reset_caches(attrs)
-    purge_circle_members_embed()
-    result
-  end
 
-  defp do_set_with_hooks(
-         %{Bonfire.Me.Users => %{undiscoverable: _}} = attrs,
-         opts
-       ) do
-    current_user = current_user_required!(opts)
+    with {:ok, _} <- result do
+      e(attrs, :scope, nil)
+      |> check_scope(opts)
+      |> undiscoverable_profiles()
+      # the only control (`DiscoverableLive`, a toggle) sends true or false; a nil (back to inherited) would apply the discoverable ACLs whatever the profiles now inherit
+      |> Enum.each(&apply_undiscoverable(&1, undiscoverable == true))
+    end
 
-    maybe_apply(
-      Bonfire.Boundaries.Controlleds,
-      :remove_acls,
-      [current_user, :everyone_may_read, [skip_boundary_check: true]],
-      fallback_return: nil
-    )
-
-    maybe_apply(
-      Bonfire.Boundaries.Controlleds,
-      :add_acls,
-      [current_user, :everyone_may_see_read, [skip_boundary_check: true]],
-      fallback_return: nil
-    )
-
-    result = do_set(attrs, opts)
     maybe_reset_caches(attrs)
     purge_circle_members_embed()
     result
@@ -1355,6 +1322,64 @@ defmodule Bonfire.Common.Settings do
     result
   end
 
+  # other objects and the instance cover no profiles
+  defp undiscoverable_profiles({:current_user, user}) when not is_nil(user), do: [user]
+
+  # not profiles shared with the account, nor ones with their own value, which still wins for them
+  defp undiscoverable_profiles({:current_account, account}) when not is_nil(account) do
+    case maybe_apply(Bonfire.Me.Users, :own_by_account, [account], fallback_return: []) do
+      # one query for all their settings, read by `own_undiscoverable?/1`
+      users when is_list(users) ->
+        users
+        |> repo().maybe_preload(:settings)
+        |> Enum.reject(&own_undiscoverable?/1)
+      _ -> []
+    end
+  end
+
+  defp undiscoverable_profiles(_scope), do: []
+
+  defp own_undiscoverable?(user),
+    do:
+      !is_nil(
+        get([Bonfire.Me.Users, :undiscoverable], nil, current_user: user, one_scope_only: true)
+      )
+
+  # `skip_boundary_check`, as `do_set/2` already authorised the write's scope
+  defp apply_undiscoverable(user, true = _undiscoverable) do
+    maybe_apply(Bonfire.Search, :maybe_unindex, [user], fallback_return: nil)
+
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :remove_acls,
+      [user, :everyone_may_see_read, [skip_boundary_check: true]],
+      fallback_return: nil
+    )
+
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :add_acls,
+      [user, :everyone_may_read, [skip_boundary_check: true]],
+      fallback_return: nil
+    )
+  end
+
+  defp apply_undiscoverable(user, false = _undiscoverable) do
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :remove_acls,
+      [user, :everyone_may_read, [skip_boundary_check: true]],
+      fallback_return: nil
+    )
+
+    maybe_apply(
+      Bonfire.Boundaries.Controlleds,
+      :add_acls,
+      [user, :everyone_may_see_read, [skip_boundary_check: true]],
+      fallback_return: nil
+    )
+  end
+
   # So the account-only pages (eg. the user picker after login) match the language the account's people use. Written once: an account that has a language keeps it, whoever changes theirs later. "Of its own" reads the account scope alone, as the merged read falls back to the instance default and cannot tell unset from set.
   defp maybe_put_account_language(locale, {:current_user, _user}, opts) when not is_nil(locale) do
     with %{} = account <- current_account(opts),
@@ -1374,10 +1399,9 @@ defmodule Bonfire.Common.Settings do
 
   defp maybe_put_account_language(_locale, _scope, _opts), do: :skip
 
-  # whether someone is discoverable decides whether guests see them in a circle's members, so the saved copies of that widget's embed go
+  # whether someone is discoverable decides whether guests see them, and their events, in a circle's members, so the saved copies of those widgets' embeds go
   defp purge_circle_members_embed,
-    do:
-      maybe_apply(Bonfire.UI.Common.Widgets, :bust_embed, [:circle_members], fallback_return: nil)
+    do: maybe_apply(Bonfire.Boundaries.Circles, :purge_members_embeds, [], fallback_return: nil)
 
   defp maybe_reset_caches(attrs) when is_map(attrs) do
     Enum.each(attrs, fn
