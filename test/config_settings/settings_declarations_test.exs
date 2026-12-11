@@ -862,7 +862,12 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
 
       assert data.category_tree[:search_probe_lost].path == nil
 
-      assert %{slug: :search_probe_lost, name: "Lost", rows: [{[_, :nest_probe, :lost], _, :edit}], sections: []} =
+      assert %{
+               slug: :search_probe_lost,
+               name: "Lost",
+               rows: [{[_, :nest_probe, :lost], _, :edit}],
+               sections: []
+             } =
                ConfigSettingsRegistry.in_page(:search_probe_lost, :user, data: data)
     end
 
