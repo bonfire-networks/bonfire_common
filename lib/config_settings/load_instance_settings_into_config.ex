@@ -9,6 +9,7 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
   alias Bonfire.Common.Enums
   alias Bonfire.Common.Extend
   alias Bonfire.Common.Config
+  alias Bonfire.Common.ConfigSettingsRegistry
   alias Bonfire.Common.Settings
 
   @spec start_link(ignored :: term) :: GenServer.on_start()
@@ -27,6 +28,9 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
   end
 
   def load_config() do
+    # before the stored settings are looked at, so an instance with nothing stored gets them too, and before `Baseline.snapshot/1` takes what the layers below hold
+    put_env_defaults()
+
     settings =
       Settings.load_instance_settings()
       |> drop_empty_maps()
@@ -54,6 +58,39 @@ defmodule Bonfire.Common.Settings.LoadInstanceConfig do
     else
       Logger.info("No instance Settings to load into Config")
       {:ok, %{skip: "No settings to load"}}
+    end
+  end
+
+  # The environment variable a declared key is read with (`default_from_env:`, see `Bonfire.Common.ConfigSettingsRegistry.env_defaults/0`) is the layer below the stored settings: put in Config, cast to the declared type, where the config files and the runtime config set nothing. A variable that is unset, blank or can't be cast writes nothing. It reads the registry that the `Bonfire.Common.ConfigSettingsRegistry` child builds just before this one starts, and builds it on first use if that child failed.
+  defp put_env_defaults do
+    for {[otp_app | keys], var} <- ConfigSettingsRegistry.env_defaults(),
+        keys != [],
+        is_nil(Config.get_config(keys, nil, otp_app)),
+        {:ok, value} <- [env_value([otp_app | keys], var)] do
+      Config.put(keys, value, otp_app)
+    end
+
+    :ok
+  end
+
+  defp env_value(keys, var) do
+    with value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
+         value = String.trim(value),
+         true <- value != "" do
+      declaration = ConfigSettingsRegistry.declaration(keys)
+
+      case is_list(declaration) and declaration[:type] do
+        type when type in [false, nil] ->
+          {:ok, value}
+
+        type ->
+          case Bonfire.Common.Settings.ValueType.cast(type, value, declaration) do
+            {:ok, cast} -> {:ok, cast}
+            _ -> :error
+          end
+      end
+    else
+      _ -> :error
     end
   end
 

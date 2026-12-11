@@ -10,6 +10,7 @@ defmodule Bonfire.Common.SecretSettingsTest do
   alias Bonfire.Common.ConfigSettingsRegistry
   alias Bonfire.Common.Secret
   alias Bonfire.Common.Settings
+  alias Bonfire.Common.Settings.LoadInstanceConfig
   require Bonfire.Common.Settings
   require Bonfire.Common.Config
 
@@ -53,26 +54,53 @@ defmodule Bonfire.Common.SecretSettingsTest do
     Bonfire.Common.Repo.get(Bonfire.Data.Identity.Settings, Settings.instance_scope()).json
   end
 
-  describe "default_from_env" do
-    test "a non-secret with only the env var set returns it, as the string it is" do
-      refute Settings.get(@plain_key, nil, default_from_env: @env)
+  defmodule PlainReader do
+    use Bonfire.Common.Settings
 
+    def value,
+      do:
+        Settings.declare_and_get(
+          [name: "Probe text", type: :string, scopes: [:instance]],
+          [:bonfire_common, :env_probe],
+          "code default",
+          default_from_env: "SECRET_SETTINGS_TEST_VAR"
+        )
+  end
+
+  # a declared key's variable is put in Config when the instance's settings are loaded at boot (see `Bonfire.Common.Settings.LoadInstanceConfig`), and is not read again
+  describe "default_from_env of a declared key" do
+    setup do
+      :persistent_term.put(
+        ConfigSettingsRegistry,
+        ConfigSettingsRegistry.prepare_data_for_cache([{:test_app, [PlainReader]}])
+      )
+
+      :ok
+    end
+
+    test "a non-secret with only the env var set returns it after boot, as the string it is" do
+      refute Settings.get(@plain_key, nil)
+
+      # a variable set after boot is not read
       System.put_env(@env, "from the environment")
-      assert "from the environment" == Settings.get(@plain_key, nil, default_from_env: @env)
+      refute Settings.get(@plain_key, nil)
 
-      assert "from the environment" ==
-               Settings.get(@plain_key, "code default", default_from_env: @env)
+      LoadInstanceConfig.load_config()
+      assert "from the environment" == Settings.get(@plain_key, nil)
+      assert "from the environment" == Settings.get(@plain_key, "code default")
     end
 
     test "a stored instance value beats it" do
       System.put_env(@env, "from the environment")
+      LoadInstanceConfig.load_config()
       assert {:ok, _} = put_instance(@plain_key, "stored by the instance")
 
-      assert "stored by the instance" == Settings.get(@plain_key, nil, default_from_env: @env)
+      assert "stored by the instance" == Settings.get(@plain_key, nil)
     end
 
     test "the code default applies when neither is set" do
-      assert "code default" == Settings.get(@plain_key, "code default", default_from_env: @env)
+      LoadInstanceConfig.load_config()
+      assert "code default" == Settings.get(@plain_key, "code default")
     end
 
     test "VAR_FILE is read when VAR is not set" do
@@ -83,7 +111,8 @@ defmodule Bonfire.Common.SecretSettingsTest do
       on_exit(fn -> File.rm(path) end)
       System.put_env(@env <> "_FILE", path)
 
-      assert "from the file" == Settings.get(@plain_key, nil, default_from_env: @env)
+      LoadInstanceConfig.load_config()
+      assert "from the file" == Settings.get(@plain_key, nil)
     end
   end
 
@@ -202,6 +231,39 @@ defmodule Bonfire.Common.SecretSettingsTest do
 
       assert "plain value" == Settings.get(@plain_key, nil, scope: :instance)
       assert Jason.encode!(stored_json()) =~ "plain value"
+    end
+  end
+
+  describe "Config.get/3 with type: :secret" do
+    test "reads the layers as Settings.get/3 does, for the instance's layers" do
+      # nothing set anywhere: the default
+      assert "none" == Config.get(@secret_key, "none", @secret_opts)
+
+      System.put_env(@env, "from_the_environment")
+      from_env = Config.get(@secret_key, nil, @secret_opts)
+      assert %Secret{} = from_env
+      assert "from_the_environment" == Secret.reveal(from_env)
+      assert {:default_from_env, @env} == Secret.source(from_env)
+
+      # the instance's value overwrote the key in the config, as ciphertext: a read gets it opened
+      assert {:ok, _} = put_instance(@secret_key, @value)
+      stored = Config.get(@secret_key, nil, @secret_opts)
+      assert %Secret{} = stored
+      assert @value == Secret.reveal(stored)
+      assert :instance == Secret.source(stored)
+
+      assert {:ok, _} = delete_instance(@secret_key)
+      back = Config.get(@secret_key, nil, @secret_opts)
+      assert "from_the_environment" == Secret.reveal(back)
+      assert {:default_from_env, @env} == Secret.source(back)
+    end
+
+    test "a plain value of the config files is the layer below" do
+      Application.put_env(:bonfire_common, :secret_probe, key: "from_the_config")
+
+      read = Config.get(@secret_key, nil, type: :secret)
+      assert "from_the_config" == Secret.reveal(read)
+      assert :config == Secret.source(read)
     end
   end
 

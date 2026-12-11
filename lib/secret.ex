@@ -7,6 +7,8 @@ defmodule Bonfire.Common.Secret do
   `Bonfire.Common.Encrypted.Binary` loads the secrets it stores as this.
   """
 
+  require Untangle
+
   @enforce_keys [:reveal]
   defstruct [:reveal, :source]
 
@@ -62,6 +64,69 @@ defmodule Bonfire.Common.Secret do
   end
 
   def decrypt(_stored, _source), do: {:error, :could_not_decrypt}
+
+  @doc """
+  A secret setting's value at the instance's layers, for `Bonfire.Common.Settings.get/3` (after the user's own layer) and `Bonfire.Common.Config.get/3`, which read it with `type: :secret`: the most specific value set, as a `Secret` that says where it came from, or the `default` when none is. The layers, most specific first: the instance's stored value (`:instance`), then the layers the app config holds below it, which are read from the config key itself (the config files, then the environment as `config/runtime.exs` fills it: `{:default_from_env, var}` when the read names the variable, else `:config`), then `default_from_env:` itself (the variable, whose `_FILE` variant is read too), as secrets are not put in the app config from the environment at boot. A stored value is the vault's ciphertext (see `Bonfire.Common.Settings.encrypt_secrets/1`); one that cannot be decrypted (the vault's key changed) is logged and skipped, so the layer below applies.
+  """
+  def get_instance(keys, default, otp_app, opts) do
+    case instance_secret(keys, otp_app, opts) do
+      {:ok, secret} -> secret
+      # the instance cleared it: the layers below are not asked
+      :cleared -> default
+      :none -> secret_default(opts) || default
+    end
+  end
+
+  # The app config holds one value for the key, the top layer's: the instance's ciphertext when the key is overridden (`Baseline.overridden?/2`), else a plain value of the config files or the environment.
+  defp instance_secret(keys, otp_app, opts) do
+    stored = Bonfire.Common.Config.__get__(keys, nil, otp_app)
+
+    if Bonfire.Common.Settings.Baseline.overridden?(otp_app, keys) do
+      case stored do
+        text when is_binary(text) and text != "" ->
+          case decrypt(text, :instance) do
+            {:ok, secret} ->
+              {:ok, secret}
+
+            {:error, _} ->
+              Untangle.error(
+                keys,
+                "a stored secret setting could not be decrypted, so the layer below is used"
+              )
+
+              below_secret(Bonfire.Common.Settings.Baseline.get(otp_app, keys), opts)
+          end
+
+        _ ->
+          :cleared
+      end
+    else
+      below_secret({:ok, stored}, opts)
+    end
+  end
+
+  defp below_secret({:ok, value}, opts) when is_binary(value) do
+    if String.trim(value) != "",
+      do:
+        {:ok,
+         new(
+           value,
+           if(var = opts[:default_from_env], do: {:default_from_env, var}, else: :config)
+         )},
+      else: :none
+  end
+
+  defp below_secret(_nothing, _opts), do: :none
+
+  defp secret_default(opts) do
+    with var when is_binary(var) <- opts[:default_from_env],
+         value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
+         true <- String.trim(value) != "" do
+      new(value, {:default_from_env, var})
+    else
+      _ -> nil
+    end
+  end
 
   defimpl Inspect do
     def inspect(_secret, _opts), do: "**redacted**"

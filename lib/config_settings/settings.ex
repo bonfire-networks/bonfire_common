@@ -81,7 +81,7 @@ defmodule Bonfire.Common.Settings do
   ## Options
     * `:otp_app` - Optionally specifies the OTP application for which to fetch settings. If none is specified, it will look at the (first) key and check if it references a known OTP application (i.e. an extension) or a module, in which case it will fetch settings from that application. Otherwise it will look in the configured top-level OTP app (see `Config.top_level_otp_app/0`).
     * `:scope` - Optionally defines the scope for settings retrieval (e.g., `:user`, `:account`, or `:instance`).
-    * `:default_from_env` - The name of an environment variable (`VAR_FILE` works too) that is the baseline: used when nothing is stored or configured for the key, in place of the `default`. It comes back as the string it is (no casting yet, see the TODO at `env_default/2`).
+    * `:default_from_env` - The name of an environment variable (`VAR_FILE` works too) that is the baseline of a declared key: at boot `Bonfire.Common.Settings.LoadInstanceConfig` puts it in the app config, cast to the `type:` the key is declared with, where the config files set nothing, so it is the layer below the instance's stored value. The read itself does not look at the variable, so name it at the read site that declares the key. For a key read with `type: :secret` the variable is read at the read (see `Bonfire.Common.Secret.get_instance/4`).
     * `:track_overrides` - `true` makes `Bonfire.Common.Settings.Baseline` record that the instance overrides the key even when no config file or environment variable set it below (`Baseline.overridden?/2` is then exact for the key; `type: :secret` implies it). Cost: one entry in the baseline store for each such key the instance has stored.
     * `:type` - `:secret` marks the key as a secret, wherever it is read or written: `set/2` and `put/3` encrypt its value with `Bonfire.Common.Vault` (the read-site registry knows the key, see `Bonfire.Common.ConfigSettingsRegistry.secrets/0`), a read of it without `type: :secret` gets the stored ciphertext, and a read with `type: :secret` returns a `Bonfire.Common.Secret` (opened with `Secret.reveal/1` where it is used) holding the most specific value, with where it came from in `Secret.source/1`: the current user's own (`:user`), the instance's stored one (`:instance`), or the layers below: the plain value in the app config, from the config files or the runtime config (`{:default_from_env, var}` when the read names the variable, else `:config`), then the variable itself (`{:default_from_env, var}`). The instance's stored value overwrites the config key in the app config (as ciphertext), and removing it puts the layer below back (see `Bonfire.Common.Settings.Baseline`).
   """
@@ -172,23 +172,11 @@ defmodule Bonfire.Common.Settings do
 
     if opts[:type] == :secret,
       do: get_secret(keys_tree, default, otp_app, opts),
-      else: get_settings(keys_tree, env_default(opts, default), otp_app, opts)
+      else: get_settings(keys_tree, default, otp_app, opts)
   end
 
   def __get__(key, default, opts) do
     __get__([key], default, opts)
-  end
-
-  # With the option `default_from_env: "VAR"`, the environment variable (read with `Bonfire.Common.EnvSecrets.env_or_file/1`, so `VAR_FILE` works too) is the baseline: what the read gives when nothing is stored or configured for the key, in place of the code's default. The value is the string the variable holds.
-  # TODO: cast it to the setting's type once the settings overhaul's `type:` declares one (an integer, a boolean)
-  defp env_default(opts, default) do
-    with var when is_binary(var) <- opts[:default_from_env],
-         value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
-         true <- String.trim(value) != "" do
-      value
-    else
-      _ -> default
-    end
   end
 
   # A read with `type: :secret`: the most specific value set, as a `Bonfire.Common.Secret` that says where it came from (`Secret.source/1`), or the default when none is. The layers, most specific first: the current user's own (`:user`), the instance's stored value (`:instance`), then the layers the app config holds below it, which are read from the config key itself (the config files, then the environment as `config/runtime.exs` fills it: `{:default_from_env, var}` when the read names the variable, else `:config`), then `default_from_env:` itself (the variable, whose `_FILE` variant is read too, for a key the runtime config does not fill). A stored value is the vault's ciphertext (see `encrypt_secrets/1`); one that cannot be decrypted (the vault's key changed) is logged and skipped, so the layer below applies.
@@ -204,55 +192,8 @@ defmodule Bonfire.Common.Settings do
             :user
           )
 
-    own ||
-      case instance_secret(keys, otp_app, opts) do
-        {:ok, secret} -> secret
-        # the instance cleared it: the layers below are not asked
-        :cleared -> default
-        :none -> secret_default(opts) || default
-      end
+    own || Secret.get_instance(keys, default, otp_app, opts)
   end
-
-  # The app config holds one value for the key, the top layer's: the instance's ciphertext when the key is overridden (`Baseline.overridden?/2`), else a plain value of the config files or the environment.
-  defp instance_secret(keys, otp_app, opts) do
-    stored = get_settings(keys, nil, otp_app, scope: :instance)
-
-    if Bonfire.Common.Settings.Baseline.overridden?(otp_app, keys) do
-      case stored do
-        text when is_binary(text) and text != "" ->
-          case Secret.decrypt(text, :instance) do
-            {:ok, secret} ->
-              {:ok, secret}
-
-            {:error, _} ->
-              error(
-                keys,
-                "a stored secret setting could not be decrypted, so the layer below is used"
-              )
-
-              below_secret(Bonfire.Common.Settings.Baseline.get(otp_app, keys), opts)
-          end
-
-        _ ->
-          :cleared
-      end
-    else
-      below_secret({:ok, stored}, opts)
-    end
-  end
-
-  defp below_secret({:ok, value}, opts) when is_binary(value) do
-    if String.trim(value) != "",
-      do:
-        {:ok,
-         Secret.new(
-           value,
-           if(var = opts[:default_from_env], do: {:default_from_env, var}, else: :config)
-         )},
-      else: :none
-  end
-
-  defp below_secret(_nothing, _opts), do: :none
 
   defp stored_secret(keys, otp_app, opts, source) do
     case get_settings(keys, nil, otp_app, opts) do
@@ -272,16 +213,6 @@ defmodule Bonfire.Common.Settings do
 
       _ ->
         nil
-    end
-  end
-
-  defp secret_default(opts) do
-    with var when is_binary(var) <- opts[:default_from_env],
-         value when is_binary(value) <- Bonfire.Common.EnvSecrets.env_or_file(var),
-         true <- String.trim(value) != "" do
-      Secret.new(value, {:default_from_env, var})
-    else
-      _ -> nil
     end
   end
 
@@ -642,6 +573,7 @@ defmodule Bonfire.Common.Settings do
         new_data
         |> Bonfire.Common.SettingsHookModule.apply_hooks()
         |> Bonfire.Common.Settings.LoadInstanceConfig.drop_empty_maps()
+
       # what the stored settings are about to overwrite is kept, so removing one can put it back
       Bonfire.Common.Settings.Baseline.snapshot(hooked, opts[:stored_before])
 
@@ -1333,7 +1265,9 @@ defmodule Bonfire.Common.Settings do
         users
         |> repo().maybe_preload(:settings)
         |> Enum.reject(&own_undiscoverable?/1)
-      _ -> []
+
+      _ ->
+        []
     end
   end
 

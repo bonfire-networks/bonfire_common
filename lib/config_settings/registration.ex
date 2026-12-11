@@ -76,10 +76,53 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
 
     # a key only known at runtime (a variable, a call...) has no fixed value to list, so it is not registered
     if literal_key?(registration[:keys]) do
+      ensure_secret_read_consistent!(registration, caller)
+
       # Store in module attribute
       Module.put_attribute(caller.module, :bonfire_config_keys, registration)
     end
   end
+
+  # A secret is read with `type: :secret` everywhere: a read without it gets the stored ciphertext. A module that reads one key both ways fails to compile; the reads of other modules are compared when the registry is built (`:secret_read_without_type`), as a compile error can only see one module.
+  defp ensure_secret_read_consistent!(registration, caller) do
+    with true <- literal_key?(registration[:keys]),
+         false <- is_nil(caller.module),
+         true <- Module.has_attribute?(caller.module, :bonfire_config_keys),
+         secret? when is_boolean(secret?) <- secret_read?(registration) do
+      keys = without_meta(registration[:keys])
+
+      registered = caller.module |> Module.get_attribute(:bonfire_config_keys) |> List.wrap()
+
+      if Enum.any?(registered, fn existing ->
+           is_map(existing) and without_meta(existing[:keys]) == keys and
+             is_boolean(secret_read?(existing)) and secret_read?(existing) != secret?
+         end) do
+        raise CompileError,
+          file: caller.file,
+          line: caller.line,
+          description:
+            "#{inspect(keys)} is read with and without `type: :secret` in this module: a secret is read with `type: :secret` at every read site, or the read gets the stored ciphertext"
+      end
+    end
+  end
+
+  # whether a read site says `type: :secret`, or `nil` when its options aren't known at compile time (not a literal list) or it isn't a read
+  defp secret_read?(%{read_site: false}), do: nil
+
+  defp secret_read?(registration) do
+    case registration[:opts] || registration[:app] do
+      opts when is_list(opts) ->
+        if Keyword.keyword?(opts), do: opts[:type] == :secret
+
+      opts when is_nil(opts) or is_atom(opts) ->
+        false
+
+      _ ->
+        nil
+    end
+  end
+
+  defp without_meta(keys), do: Macro.prewalk(keys, &Macro.update_meta(&1, fn _ -> [] end))
 
   # replaces `@attr` with the attribute's value when the calling module has set it, and joins `list ++ list`
   defp expand_key({:@, _, [{name, _, ctx}]} = ast, caller) when is_atom(name) and is_atom(ctx) do
@@ -120,6 +163,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
       else: registration
     )
     |> Map.merge(%{type: type, declaration: declaration})
+    |> tap(&ensure_secret_read_consistent!(&1, caller))
     |> register_or_quote(caller)
   end
 

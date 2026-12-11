@@ -93,7 +93,17 @@ defmodule Bonfire.Common.Config do
 
   # if no extension is specified, use the top-level Bonfire app, or infer from keys
   def __get__(keys_tree, default, opts) when is_list(opts) or is_map(opts) do
-    __get__(keys_tree, default, opts[:otp_app])
+    if opts[:type] == :secret do
+      {otp_app, keys} =
+        case opts[:otp_app] do
+          nil -> keys_tree(keys_tree) |> List.pop_at(0)
+          otp_app -> {otp_app, List.wrap(keys_tree)}
+        end
+
+      Bonfire.Common.Secret.get_instance(keys, default, otp_app, opts)
+    else
+      __get__(keys_tree, default, opts[:otp_app])
+    end
   end
 
   def __get__(keys_tree, default, _otp_app = nil) do

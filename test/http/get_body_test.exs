@@ -69,6 +69,7 @@ defmodule Bonfire.Common.HTTP.GetBodyTest do
                request_options: [follow_redirects: 2]
              )
 
-    assert {:ok, %{status: 302}} = HTTP.get_cached("http://example.com/redirect?env-without-option")
+    assert {:ok, %{status: 302}} =
+             HTTP.get_cached("http://example.com/redirect?env-without-option")
   end
 end

@@ -156,6 +156,25 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       )
     end
 
+    # a category whose description matches a term that its setting's name matches too
+    Settings.declare_settings_category(:rank_probe,
+      name: l("Rank area"),
+      description: l("Where the quibblex is tuned.")
+    )
+
+    def rank_probes do
+      Settings.declare_and_get(
+        [
+          category: :rank_probe,
+          name: l("Quibblex width"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:rank_probe, :width],
+        nil
+      )
+    end
+
     # categories whose keys declare different `access:`, for who may open their instance page
     Settings.declare_settings_category(:access_probe, name: l("Access probe"))
 
@@ -323,6 +342,143 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
+  # more categories under the search probes of `Declaring`, for a page's nested sections and the nav, kept apart so the other tests' trees don't change
+  defmodule Nesting do
+    use Bonfire.Common.Settings
+    use Bonfire.Common.Localise
+
+    # a section inside a section
+    Settings.declare_settings_category(:search_probe_deeper,
+      name: l("Probe deeper"),
+      parent: :search_probe_section
+    )
+
+    # a category with its own page
+    Settings.declare_settings_category(:search_probe_sub,
+      name: l("Probe sub page"),
+      description: l("Has a page of its own."),
+      parent: :search_probe_page,
+      page: true
+    )
+
+    # no keys at all, and keys that only an instance may store
+    Settings.declare_settings_category(:nest_probe_empty,
+      name: l("Probe empty"),
+      parent: :search_probe_page
+    )
+
+    Settings.declare_settings_category(:nest_probe_instance_only,
+      name: l("Probe instance only"),
+      parent: :search_probe_page
+    )
+
+    # no keys of its own, one under it has
+    Settings.declare_settings_category(:nest_probe_hollow,
+      name: l("Probe hollow"),
+      parent: :search_probe_page
+    )
+
+    Settings.declare_settings_category(:nest_probe_hollow_child,
+      name: l("Probe hollow child"),
+      parent: :nest_probe_hollow
+    )
+
+    # a root that holds keys of its own, and a root with a page that has none
+    Settings.declare_settings_category(:nest_probe_keyed, name: l("Probe keyed root"))
+    Settings.declare_settings_category(:nest_probe_bare_root, name: l("Probe bare root"))
+
+    Settings.declare_settings_category(:nest_probe_bare_page,
+      name: l("Probe bare page"),
+      parent: :nest_probe_bare_root
+    )
+
+    def probes do
+      Settings.declare_and_get(
+        [
+          category: :search_probe_page,
+          name: l("Page own"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :page_own],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :search_probe_deeper,
+          name: l("Deeper"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :deeper],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [category: :search_probe_sub, name: l("Sub"), scopes: [:user, :instance], type: :integer],
+        [:nest_probe, :sub],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :nest_probe_instance_only,
+          name: l("Instance only"),
+          scopes: [:instance],
+          type: :integer
+        ],
+        [:nest_probe, :instance_only],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :nest_probe_hollow_child,
+          name: l("Hollow child"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :hollow_child],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :nest_probe_keyed,
+          name: l("Keyed"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :keyed],
+        nil
+      )
+
+      # a category whose parent nobody declares (declared in `Conflicting`), and one that only keys name
+      Settings.declare_and_get(
+        [
+          category: :search_probe_lost,
+          name: l("Lost key"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :lost],
+        nil
+      )
+
+      Settings.declare_and_get(
+        [
+          category: :nest_probe_ghost,
+          name: l("Ghost key"),
+          scopes: [:user, :instance],
+          type: :integer
+        ],
+        [:nest_probe, :ghost],
+        nil
+      )
+    end
+  end
+
   # keys written as a module attribute or through an alias prefix, registered apart from the modules above so their entries don't change the other tests
   defmodule KeyForms do
     use Bonfire.Common.Settings
@@ -397,6 +553,34 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     assert {:declared_and_hidden, key([:declared_probe, :internal])} in kinds
     assert {:unknown_type, key([:declared_probe, :unknown_type])} in kinds
     assert {:default_drift, key([:declared_probe, :guest_header])} in kinds
+  end
+
+  describe "a declared key with no category" do
+    test "is a warning that fails --strict" do
+      data = data()
+      kinds = data.warnings |> Enum.map(&{&1.kind, &1.keys}) |> MapSet.new()
+
+      assert {:uncategorised_key, key([:declared_probe, :unknown_type])} in kinds
+
+      assert %{at: [_ | _]} =
+               Enum.find(
+                 data.warnings,
+                 &(&1.kind == :uncategorised_key and
+                     &1.keys == key([:declared_probe, :unknown_type]))
+               )
+
+      assert :uncategorised_key in Enum.map(
+               data.warnings |> Enum.filter(&(&1.kind == :uncategorised_key)),
+               & &1.kind
+             )
+    end
+
+    test "is not a warning for a declared key with a category, or an undeclared read" do
+      kinds = data().warnings |> Enum.map(&{&1.kind, &1.keys}) |> MapSet.new()
+
+      refute {:uncategorised_key, key([:declared_probe, :guest_header])} in kinds
+      refute {:uncategorised_key, key([:declared_probe, :undeclared])} in kinds
+    end
   end
 
   test "an undeclared key is a gap, and one opted out with declare: false is hidden" do
@@ -631,6 +815,131 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
+  defp nest_data,
+    do: ConfigSettingsRegistry.prepare_data_for_cache([{:test_app, [Declaring, Nesting]}])
+
+  describe "a page's nested sections" do
+    test "in_page gives the page's own rows, and its sections nested, each with its rows" do
+      assert %{
+               slug: :search_probe_page,
+               name: "Probe page",
+               rows: [{[_, :nest_probe, :page_own], _declaration, :edit}],
+               sections: sections
+             } = ConfigSettingsRegistry.in_page(:search_probe_page, :user, data: nest_data())
+
+      assert [:nest_probe_hollow, :search_probe_section, :search_probe_sub] ==
+               Enum.map(sections, & &1.slug)
+
+      assert %{name: "Probe section", rows: [_ | _], sections: [deeper]} =
+               Enum.find(sections, &(&1.slug == :search_probe_section))
+
+      assert %{
+               slug: :search_probe_deeper,
+               name: "Probe deeper",
+               rows: [{[_, :nest_probe, :deeper], _, :edit}],
+               sections: []
+             } = deeper
+    end
+
+    test "a section with a page of its own comes back with its heading and description, and no rows" do
+      assert %{sections: sections} =
+               ConfigSettingsRegistry.in_page(:search_probe_page, :user, data: nest_data())
+
+      assert sub = Enum.find(sections, &(&1.slug == :search_probe_sub))
+      assert %{name: "Probe sub page", description: "Has a page of its own.", page: true} = sub
+      refute Map.has_key?(sub, :rows)
+
+      assert %{rows: [{[_, :nest_probe, :sub], _, :edit}]} =
+               ConfigSettingsRegistry.in_page(:search_probe_sub, :user, data: nest_data()),
+             "control: its own page holds its rows"
+    end
+
+    test "a section with no rows at the scope is left out, unless one under it has some" do
+      user = ConfigSettingsRegistry.in_page(:search_probe_page, :user, data: nest_data())
+      slugs = Enum.map(user.sections, & &1.slug)
+
+      refute :nest_probe_empty in slugs
+      refute :nest_probe_instance_only in slugs
+
+      instance =
+        ConfigSettingsRegistry.in_page(:search_probe_page, :instance,
+          data: nest_data(),
+          skip_boundary_check: true
+        )
+
+      assert :nest_probe_instance_only in Enum.map(instance.sections, & &1.slug),
+             "control: at the scope that may store its keys it is there"
+    end
+
+    test "a section with no rows of its own stays when one under it has some" do
+      assert %{sections: sections} =
+               ConfigSettingsRegistry.in_page(:search_probe_page, :user, data: nest_data())
+
+      assert %{rows: [], sections: [%{slug: :nest_probe_hollow_child, rows: [_]}]} =
+               Enum.find(sections, &(&1.slug == :nest_probe_hollow))
+    end
+
+    test "a section's rows follow what the viewer may read" do
+      page =
+        ConfigSettingsRegistry.in_page(:search_probe_section, :instance,
+          data: nest_data(),
+          granted: fn _ -> false end
+        )
+
+      assert [] == page.rows
+      assert [] == page.sections
+    end
+  end
+
+  describe "the nav's categories" do
+    defp nav(scope \\ :user),
+      do:
+        ConfigSettingsRegistry.nav_categories(scope,
+          data:
+            ConfigSettingsRegistry.prepare_data_for_cache([
+              {:test_app, [Declaring, Conflicting, Nesting]}
+            ])
+        )
+
+    test "a root without keys of its own is a heading, over its pages, with the sub-links of the pages" do
+      assert %{kind: :heading, name: "Probe area", pages: [page]} =
+               Enum.find(nav(), &(&1.slug == :search_probe_root))
+
+      assert %{slug: :search_probe_page, kind: :page, name: "Probe page", sub_pages: [sub]} = page
+      assert %{slug: :search_probe_sub, kind: :sub, name: "Probe sub page", page: true} = sub
+    end
+
+    test "a root with keys of its own, a category with an unknown parent and a category only keys name are pages under \"Other\"" do
+      assert %{kind: :heading, slug: :other, name: "Other", pages: pages} =
+               Enum.find(nav(), &(&1.slug == :other))
+
+      assert %{kind: :page, name: "Probe keyed root", sub_pages: []} =
+               Enum.find(pages, &(&1.slug == :nest_probe_keyed))
+
+      assert %{kind: :page, name: "Lost"} = Enum.find(pages, &(&1.slug == :search_probe_lost))
+      assert %{kind: :page} = Enum.find(pages, &(&1.slug == :nest_probe_ghost))
+
+      top = Enum.map(nav(), & &1.slug)
+      assert :search_probe_root in top, "control: a root without keys stays a heading of its own"
+      refute :nest_probe_keyed in top
+      refute :search_probe_lost in top
+      refute :nest_probe_ghost in top
+      refute :search_probe_loop_a in Enum.map(pages, & &1.slug), "a cycle stays out"
+    end
+
+    test "\"Other\" is the last heading" do
+      assert :other == nav() |> List.last() |> Map.get(:slug)
+    end
+
+    test "a page with no rows in its subtree is left out, and a heading with no pages left" do
+      slugs = Enum.map(nav(), & &1.slug)
+
+      refute :nest_probe_bare_root in slugs
+      assert :search_probe_root in slugs, "control: one with rows is there"
+      refute :search_probe_loop_a in slugs, "a category with no way up to a root is not a link"
+    end
+  end
+
   describe "category access" do
     defp access(slug) do
       case data().category_access[slug] do
@@ -764,6 +1073,11 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
                search("probe section", :user)
     end
 
+    test "lists a matching category before the settings, though a name match ranks above a description match" do
+      assert [%{kind: :category, category: :rank_probe}, %{name: "Quibblex width"}] =
+               search("quibblex", :user)
+    end
+
     test "at instance scope, keeps only what the viewer may read or change" do
       everything = search("zorblat", :instance, skip_boundary_check: true) |> names()
 
@@ -783,6 +1097,23 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       assert [] == search("zorblat", :instance, granted: fn _ -> false end)
     end
 
+    test "`within_category/2` keeps only the results whose category path holds the slug" do
+      results = search("probe", :user)
+      all = names(results)
+
+      assert "Probe area" in all, "control: the root category is found before narrowing"
+      assert "Second probe" in all
+
+      narrowed = ConfigSettingsRegistry.within_category(results, :search_probe_page) |> names()
+
+      refute "Probe area" in narrowed
+      assert "Probe page" in narrowed
+      assert "Probe section" in narrowed
+      assert "Second probe" in narrowed
+
+      assert [] == ConfigSettingsRegistry.within_category(results, :search_probe_nowhere)
+      assert results == ConfigSettingsRegistry.within_category(results, nil)
+    end
   end
 
   test "`scope:`, or `scopes:` that isn't a list, is a compile error, not an unscoped key" do

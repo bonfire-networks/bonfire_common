@@ -63,7 +63,9 @@ defmodule Bonfire.Common.SettingsSearchLocaleTest do
       Fallback.delete_extras()
       if extras != [], do: Localise.put_fallback_extras(extras)
 
-      own_name = ConfigSettingsRegistry.localise(name: @msgid, declared_in: Bonfire.UI.Common)[:name]
+      own_name =
+        ConfigSettingsRegistry.localise(name: @msgid, declared_in: Bonfire.UI.Common)[:name]
+
       found = ConfigSettingsRegistry.search(@term, :user) |> Enum.map(& &1.name)
 
       {own_name, found}

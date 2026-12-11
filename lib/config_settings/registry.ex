@@ -19,7 +19,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   @localised_keys [:name, :description, :keywords]
 
-  # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category, a category with no way up to a root); an undeclared key is listed, not a failure, and so is default drift
+  # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category, a category with no way up to a root, a declared key with no `category:`), and a secret key read without `type: :secret` in another module; an undeclared key is listed, not a failure, and so is default drift
   @strict_warnings [
     :duplicate_declaration,
     :declared_and_hidden,
@@ -28,7 +28,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     :wildcard_first_segment,
     :duplicate_category,
     :category_cycle,
-    :unknown_parent
+    :unknown_parent,
+    :uncategorised_key,
+    :secret_read_without_type
   ]
 
   @doc """
@@ -362,9 +364,13 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       line: env.line,
       function: env.function,
       default: evaluate(entry[:default], env),
-      opts: evaluate(entry[:opts], env)
+      opts: evaluate(entry[:opts], env) || options_in_app_position(evaluate(entry[:app], env))
     }
   end
+
+  # a `Config.get` takes its options where a `Settings.get` takes the otp_app: a list there is the read's options
+  defp options_in_app_position(opts) when is_list(opts), do: opts
+  defp options_in_app_position(_), do: nil
 
   # the app whose modules were scanned for the declaration, kept as `app:`: the extension whose settings page lists the key
   defp with_declaring_app(declaration, app) when is_list(declaration) and not is_nil(app),
@@ -393,7 +399,8 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp warnings_from(entries, category_entries, category_tree) do
     key_warnings =
       Enum.flat_map(entries, fn {keys, entry} ->
-        declaration_warnings(keys, entry) ++ drift_warnings(keys, entry)
+        declaration_warnings(keys, entry) ++
+          drift_warnings(keys, entry) ++ secret_read_warnings(keys, entry)
       end)
 
     category_warnings =
@@ -432,6 +439,17 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end)
   end
 
+  # a key read with `type: :secret` at one read site and without it at another: the read without it gets the stored ciphertext. A module that does both fails to compile (`Bonfire.Common.ConfigSettingsRegistration`); this is the check across modules, where it is the plain reads that are reported.
+  defp secret_read_warnings(keys, %{locations: [_, _ | _] = locations}) do
+    {secret, plain} = Enum.split_with(locations, &(opt(&1.opts, :type) == :secret))
+
+    if secret != [] and plain != [],
+      do: [%{kind: :secret_read_without_type, keys: keys, at: Enum.map(plain, &at/1)}],
+      else: []
+  end
+
+  defp secret_read_warnings(_keys, _entry), do: []
+
   defp declaration_warnings(_keys, %{declarations: []}), do: []
 
   defp declaration_warnings(keys, %{declarations: declarations} = entry) do
@@ -449,6 +467,11 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         is_list(entry.declared) and Keyword.has_key?(entry.declared, :type) and
           not ValueType.known?(entry.declared[:type]),
         do: %{kind: :unknown_type, keys: keys, at: at, type: entry.declared[:type]}
+      ),
+      if(
+        is_list(entry.declared) and Keyword.keyword?(entry.declared) and
+          is_nil(entry.declared[:category]),
+        do: %{kind: :uncategorised_key, keys: keys, at: at}
       ),
       if(Enum.any?(declarations, &match?([:* | _], &1.written_keys)),
         do: %{kind: :wildcard_first_segment, keys: keys, at: at}
@@ -545,6 +568,25 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     Map.get(cached_data(), :secrets, %{})
   end
 
+  @doc """
+  The declared keys (with the otp_app first) that a read site gives an environment variable with `default_from_env:`, as `{keys, var}`. Secrets and patterns with a `:*` segment are left out: a secret is read from the variable where it is used, and a pattern has no single value to give.
+  """
+  def env_defaults do
+    for {keys, %{declared: [_ | _], locations: locations}} <- all_entries(),
+        is_list(keys),
+        :* not in keys,
+        not secret?(keys),
+        var = Enum.find_value(locations, &env_var/1),
+        do: {keys, var}
+  end
+
+  defp env_var(%{opts: opts}) do
+    case opt(opts, :default_from_env) do
+      var when is_binary(var) -> var
+      _ -> nil
+    end
+  end
+
   @doc "Whether the key (with the otp_app first) is declared secret."
   def secret?(keys) when is_list(keys), do: Map.has_key?(secrets(), keys)
 
@@ -608,10 +650,13 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     if entry = Map.get(all_entries(), keys), do: localise_entry(entry)
   end
 
-  defp all_entries, do: Map.merge(config(), settings())
+  defp all_entries do
+    data = cached_data()
+    Map.merge(data.config, data.settings)
+  end
 
   @doc """
-  What the registry found wrong when it was built: each a map with `kind:` (`:duplicate_declaration`, `:declared_and_hidden`, `:invalid_declaration`, `:unknown_type`, `:wildcard_first_segment`, `:duplicate_category`, `:category_cycle`, `:unknown_parent`, `:default_drift`), the `keys:` and where (`at:`). Stored with the registry and counted, not logged.
+  What the registry found wrong when it was built: each a map with `kind:` (`:duplicate_declaration`, `:declared_and_hidden`, `:invalid_declaration`, `:unknown_type`, `:wildcard_first_segment`, `:duplicate_category`, `:category_cycle`, `:unknown_parent`, `:uncategorised_key`, `:secret_read_without_type`, `:default_drift`), the `keys:` and where (`at:`). Stored with the registry and counted, not logged.
   """
   def warnings, do: Map.get(cached_data(), :warnings, [])
 
@@ -709,6 +754,140 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
+  A settings page: the category's own rows and, under it, the categories below it as sections, nested as deep as the tree goes. Each is `%{slug, name, description, rows, sections}`, `rows` as `in_category/3` gives them (access included), `name` and `description` translated, in the order of the tree.
+
+  A category declared with `page: true` has a page of its own, so its section is only `%{slug, name, description, page: true}`, to link to that page, with no rows. A section with no rows at the scope (or none the viewer may read) is left out, unless a section under it has some. Same options as `in_category/3`; `data:` is the registry's data (`prepare_data_for_cache/1`) to read the tree, categories and settings from instead of the cached one.
+  """
+  def in_page(slug, scope, opts \\ []) when is_atom(slug) and is_list(opts) do
+    {data, opts} = data_and_opts(opts)
+    page_section(slug, scope, opts, data)
+  end
+
+  defp data_and_opts(opts) do
+    case opts[:data] do
+      %{settings: settings} = data -> {data, Keyword.put(opts, :entries, settings)}
+      _ -> {cached_data(), opts}
+    end
+  end
+
+  defp page_section(slug, scope, opts, data) do
+    sections =
+      for child <- tree_children(slug, data),
+          section = child_section(child, scope, opts, data),
+          do: section
+
+    Map.merge(category_summary(slug, data), %{
+      rows: in_category(slug, scope, opts),
+      sections: sections
+    })
+  end
+
+  defp child_section(slug, scope, opts, data) do
+    if opt(data.categories[slug], :page) == true do
+      if subtree_has_rows?(slug, scope, opts, data),
+        do: Map.put(category_summary(slug, data), :page, true)
+    else
+      section = page_section(slug, scope, opts, data)
+      if section.rows != [] or section.sections != [], do: section
+    end
+  end
+
+  # a category with no way up to a root (a cycle, or a parent nobody declares) is not part of any page
+  defp tree_children(slug, data) do
+    for child <- data.category_tree[slug][:children] || [],
+        data.category_tree[child][:path] != nil,
+        do: child
+  end
+
+  defp subtree_has_rows?(slug, scope, opts, data) do
+    category_has_rows?(slug, scope, opts) or
+      Enum.any?(tree_children(slug, data), &subtree_has_rows?(&1, scope, opts, data))
+  end
+
+  defp category_summary(slug, data) do
+    declaration =
+      case data.categories[slug] do
+        nil -> [name: default_category_name(slug)]
+        declared -> localise(declared)
+      end
+
+    %{slug: slug, name: declaration[:name], description: declaration[:description]}
+  end
+
+  @doc """
+  The categories a settings nav links to at `scope`, in three levels: a root with no keys of its own is a heading, `%{slug, name, kind: :heading, pages: [...]}` over its children; a page is `%{slug, name, kind: :page, sub_pages: [...]}` (a child of a heading, or a category under the last heading, "Other", `%{slug: :other, kind: :heading, ...}`, which holds a parentless category with keys of its own, a category whose `parent:` nobody declares and a category that only keys name); a category below a page declared with `page: true` is a sub-page link under it, `%{slug, name, kind: :sub, page: true}`. Each level is sorted by translated name. A page with no rows at the scope in its subtree is left out, and a heading with no pages left. Checks the scope only, as `category_has_rows?/3` does; the page itself leaves out the rows a viewer may not read. Same options as `in_page/3`.
+  """
+  def nav_categories(scope, opts \\ []) when is_list(opts) do
+    {data, opts} = data_and_opts(opts)
+
+    own =
+      rows_where(scope, opts, &(&1[:category] != nil), fn declaration, _default -> declaration end)
+      |> MapSet.new(fn {_keys, declaration} -> declaration[:category] end)
+
+    has_rows? = fn has_rows?, slug ->
+      MapSet.member?(own, slug) or
+        Enum.any?(tree_children(slug, data), &has_rows?.(has_rows?, &1))
+    end
+
+    with_rows = fn slugs -> Enum.filter(slugs, &has_rows?.(has_rows?, &1)) end
+
+    sub_pages = fn sub_pages, slug ->
+      Enum.flat_map(with_rows.(tree_children(slug, data)), fn child ->
+        if opt(data.categories[child], :page) == true,
+          do: [category_summary(child, data) |> Map.merge(%{kind: :sub, page: true})],
+          else: sub_pages.(sub_pages, child)
+      end)
+    end
+
+    page = fn slug ->
+      Map.merge(category_summary(slug, data), %{
+        kind: :page,
+        sub_pages: sub_pages.(sub_pages, slug) |> sort_by_name()
+      })
+    end
+
+    roots =
+      for {slug, %{parent: nil, path: [_ | _]}} <- data.category_tree, do: slug
+
+    # a root with keys of its own, and a category whose parent nobody declares (with keys of its own, as it has no children to show)
+    loose =
+      for {slug, %{parent: parent, path: path}} <- data.category_tree,
+          MapSet.member?(own, slug),
+          is_nil(parent) or (is_nil(path) and not Map.has_key?(data.category_tree, parent)),
+          do: slug
+
+    headings =
+      roots
+      |> Enum.reject(&MapSet.member?(own, &1))
+      |> with_rows.()
+      |> Enum.map(fn slug ->
+        Map.merge(category_summary(slug, data), %{
+          kind: :heading,
+          pages: tree_children(slug, data) |> with_rows.() |> Enum.map(page) |> sort_by_name()
+        })
+      end)
+      |> sort_by_name()
+
+    case loose do
+      [] ->
+        headings
+
+      _ ->
+        headings ++
+          [
+            %{
+              slug: :other,
+              kind: :heading,
+              name: l("Other"),
+              pages: loose |> Enum.map(page) |> sort_by_name()
+            }
+          ]
+    end
+  end
+
+  defp sort_by_name(items), do: Enum.sort_by(items, &to_string(&1.name))
+
+  @doc """
   The declared settings of an extension (the app whose modules declare them) that may be stored at `scope`, for its settings page: the rows of `in_category/3` for every key the app declares, with a category or without one. Same options, and the same `{keys, declaration, access}` rows.
   """
   def in_app(app, scope, opts \\ []) when is_atom(app) and is_list(opts) do
@@ -753,7 +932,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
            is_list(declaration[:scopes]) and
            Bonfire.Common.Settings.scope_allowed?(declaration[:scopes], scope),
          # the read site's default rides in the declaration, for a row to show the value used while nothing is set
-         do: [{keys, prepare.(declaration, entry[:default])}],
+         do: [{keys, prepare.(declaration, row_default(keys, entry))}],
          else: []
     end)
   end
@@ -765,6 +944,20 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   # a declaration's own `default:` wins over the read site's; either way a default the registry couldn't work out is kept as its code (eg. `@default_max_visual_depth`), which no row can show, so only a value of the declared type is kept (decided 8 December 2026)
+  # a key read with `default_from_env:` shows what the layers below the instance's setting hold (the variable's value, which `LoadInstanceConfig` puts in Config at boot, unless the config files set the key), rather than the code's default, as that is what a read gives while nothing is stored
+  defp row_default(keys, entry) do
+    with [otp_app | path] when path != [] <- keys,
+         var when is_binary(var) <- opt(entry[:opts], :default_from_env) do
+      case Bonfire.Common.Settings.Baseline.get(otp_app, path) do
+        {:ok, below} -> below
+        :none -> entry[:default]
+        :error -> Bonfire.Common.Config.get_config(path, entry[:default], otp_app)
+      end
+    else
+      _ -> entry[:default]
+    end
+  end
+
   defp with_row_default(declaration, read_site_default) do
     declaration
     |> Keyword.get(:default, read_site_default)
@@ -843,6 +1036,17 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
+  @doc """
+  The results of `search/3` narrowed to one category: those whose `category_path` holds `slug` (a page, or a nav section above it; a category's own result holds itself). `nil` keeps them all. A pure filter, so a page can narrow the results it already has without searching again.
+  """
+  def within_category(results, nil), do: results
+
+  def within_category(results, slug) when is_atom(slug) do
+    Enum.filter(results, fn result ->
+      Enum.any?(List.wrap(result[:category_path]), &(elem(&1, 0) == slug))
+    end)
+  end
+
   # how the texts to match, and the term, are made comparable
   defp fold(text), do: text |> to_string() |> String.downcase()
 
@@ -915,11 +1119,12 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     docs
     |> Enum.flat_map(fn doc ->
       if Enum.all?(words, &found?(doc.text, &1)),
-        do: [{rank(doc.fields, words), to_string(doc.name), doc}],
+        do: [{doc.kind != :category, rank(doc.fields, words), to_string(doc.name), doc}],
         else: []
     end)
-    |> Enum.sort_by(fn {rank, name, _doc} -> {rank, name} end)
-    |> Enum.map(fn {_rank, _name, doc} -> doc end)
+    # the categories first, as a page to go to, then the settings by the field that matched
+    |> Enum.sort_by(fn {not_category, rank, name, _doc} -> {not_category, rank, name} end)
+    |> Enum.map(fn {_not_category, _rank, _name, doc} -> doc end)
   end
 
   defp found?(text, word), do: :binary.match(text, word) != :nomatch
