@@ -10,12 +10,12 @@ defmodule Bonfire.Common.Config do
   alias Bonfire.Common.Enums
 
   def top_level_otp_app do
-    app_get_env(:bonfire_common, :otp_app, :bonfire_common)
+    Application.get_env(:bonfire_common, :otp_app, :bonfire_common)
   end
 
   @doc "The top-level app's main module (eg. `Bonfire.Application`), or nil if not configured."
   def app_module do
-    app_get_env(:bonfire_common, :app_module, nil)
+    Application.get_env(:bonfire_common, :app_module)
   end
 
   defmodule Error do
@@ -249,7 +249,7 @@ defmodule Bonfire.Common.Config do
   def get_config([parent_key | keys], default, otp_app) do
     # debug("get [#{inspect parent_key}, #{inspect keys}] from #{otp_app} or default to #{inspect default}")
     case otp_app
-         |> app_get_env(parent_key)
+         |> Application.get_env(parent_key)
          |> get_in(keys) do
       nil ->
         default
@@ -259,12 +259,12 @@ defmodule Bonfire.Common.Config do
     end
   end
 
+  # a stored `nil` is unset, as for a nested key above (`Application.get_env/3` would return it)
   def get_config(key, default, otp_app) do
-    app_get_env(otp_app, key, default)
-  end
-
-  defp app_get_env(otp_app, key, default \\ nil) do
-    Application.get_env(otp_app, key, default)
+    case Application.get_env(otp_app, key) do
+      nil -> default
+      any -> any
+    end
   end
 
   @doc """
@@ -392,7 +392,7 @@ defmodule Bonfire.Common.Config do
 
   def put(key, value, otp_app) when is_map(value) do
     # deep merge maps with existing config to avoid overwriting compile-time defaults
-    existing = app_get_env(otp_app, key)
+    existing = Application.get_env(otp_app, key)
 
     if is_map(existing) or (is_list(existing) and Keyword.keyword?(existing)),
       do: put_env(otp_app, key, Enums.deep_merge(existing, value, replace_lists: true)),
