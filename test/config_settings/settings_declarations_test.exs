@@ -854,6 +854,18 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
              "control: its own page holds its rows"
     end
 
+    test "a category with an unknown parent has a page with its own rows" do
+      data =
+        ConfigSettingsRegistry.prepare_data_for_cache([
+          {:test_app, [Declaring, Conflicting, Nesting]}
+        ])
+
+      assert data.category_tree[:search_probe_lost].path == nil
+
+      assert %{slug: :search_probe_lost, name: "Lost", rows: [{[_, :nest_probe, :lost], _, :edit}], sections: []} =
+               ConfigSettingsRegistry.in_page(:search_probe_lost, :user, data: data)
+    end
+
     test "a section with no rows at the scope is left out, unless one under it has some" do
       user = ConfigSettingsRegistry.in_page(:search_probe_page, :user, data: nest_data())
       slugs = Enum.map(user.sections, & &1.slug)
