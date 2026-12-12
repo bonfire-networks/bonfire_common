@@ -740,34 +740,131 @@ defmodule Bonfire.Common.DatesTimes do
   @doc """
   A concise, human-readable date/time range, from `wall_time/2` maps (moved from the event card, `Bonfire.UI.Social.Activity.EventActivityStreamsLive`).
 
-  Collapses redundancy: the date appears once when start and end share a day, and the offset is shown once at the end. Examples:
+  Collapses redundancy: the date appears once when start and end share a day. The zone is not part of the text, show `zone_label/2` beside it. Examples:
 
-      "Mon, Jun 8, 2026 · 1:00 PM – 3:00 PM (GMT+2)"   # same day
-      "Mon, Jun 8, 2026 · 1:00 PM → Tue, Jun 9, 2026 · 9:00 AM (GMT+2)"  # multi-day
-      "Mon, Jun 8, 2026 · 1:00 PM (GMT+2)"             # no end time
+      "Mon, Jun 8, 2026 · 1:00 PM to 3:00 PM"                      # same day
+      "Mon, Jun 8, 2026 · 1:00 PM to midnight"                     # ends at 23:59, or at 00:00 the next day
+      "Mon, Jun 8, 2026 · 1:00 PM until Wednesday, June 10 (all day)"     # ends at the end of a later day
+      "Mon, Jun 8, 2026 · 1:00 PM until Tuesday, June 9 · 9:00 AM"      # any other multi-day end
+      "Mon, Jun 8, 2026 · 1:00 PM"                                 # no end time
+      "Mon, Jun 8, 2026 (all day)"                                 # a whole day
+
+  Whether the span is a whole day, ends at midnight or at the end of a later day is decided in the event's own zone, and those words and that day are never converted: the maps may carry that zone's `wall_time/2` as `:own`, while their `:local` is the zone the clock times are written in (see `wall_time/2`).
+
+  The clock times follow the locale's own short time format (12 or 24 hours), unless `opts` has `hour_cycle: :h12` or `hour_cycle: :h24` (see `time_only/2`).
   """
-  def format_range(start_t, end_t \\ nil)
+  def format_range(start_t, end_t \\ nil, opts \\ [])
 
-  def format_range(%{local: s} = start_t, nil) do
-    "#{date_at(s)} (#{gmt_label(start_t.offset)})"
+  def format_range(%{local: s} = start_t, end_t, opts) do
+    cond do
+      all_day?(start_t, end_t) ->
+        all_day_text(start_t, end_t)
+
+      is_nil(end_t) ->
+        date_at(s, opts)
+
+      true ->
+        "#{date_at(s, opts)} #{end_wording(start_t, end_t, opts)}"
+    end
   end
 
-  def format_range(%{local: s} = start_t, %{local: e}) do
-    body =
-      if DateTime.to_date(s) == DateTime.to_date(e) do
-        "#{date_at(s)} – #{time_only(e)}"
-      else
-        "#{date_at(s)} → #{date_at(e)}"
+  def format_range(_, _, _), do: nil
+
+  defp date_at(dt, opts), do: "#{format(dt, format: "EEE, MMM d, y")} · #{time_only(dt, opts)}"
+
+  @doc """
+  The clock time of a date/time, in the locale's own short time format by default: "6:00 PM" in en-US, "18:00" in en-GB and fr.
+
+  Option `hour_cycle`: `:locale` (the default), `:h12` (as "6:00 PM") or `:h24` (as "18:00").
+  """
+  def time_only(dt, opts \\ []) do
+    format =
+      case opts[:hour_cycle] do
+        :h12 -> :hm
+        :h24 -> :Hm
+        _ -> :short
       end
 
-    "#{body} (#{gmt_label(start_t.offset)})"
+    case Bonfire.Common.Localise.Cldr.Time.to_string(dt, format: format, prefer: :ascii) do
+      {:ok, formatted} ->
+        formatted
+
+      other ->
+        error(other)
+        nil
+    end
   end
 
-  def format_range(_, _), do: nil
+  defp day_only(%Date{} = date),
+    do: format(DateTime.new!(date, ~T[00:00:00], "Etc/UTC"), format: :MMMMEEEEd)
 
-  defp date_at(dt), do: "#{format(dt, format: "EEE, MMM d, y")} · #{time_only(dt)}"
+  # the zone of the event itself, when the map was made for showing in another zone
+  defp own(%{own: %{local: _} = own}), do: own
+  defp own(wall_time), do: wall_time
 
-  defp time_only(dt), do: format(dt, format: "h:mm a")
+  defp end_of_day?(dt), do: {dt.hour, dt.minute} == {23, 59}
+
+  # how the end reads after the start, as one helper for `format_range/2` and `format_time_range/3`. What is words (midnight, the end of a later day) is decided in the event's own zone and never converted; a clock end is written in the zone shown
+  defp end_wording(start_t, end_t, opts) do
+    case end_words(start_t, end_t) do
+      nil ->
+        s = start_t.local
+        e = end_t.local
+
+        if DateTime.to_date(s) == DateTime.to_date(e),
+          do: l("to %{time}", time: time_only(e, opts)),
+          else:
+            l("until %{when}", when: "#{day_only(DateTime.to_date(e))} · #{time_only(e, opts)}")
+
+      words ->
+        words
+    end
+  end
+
+  @doc "The end of a span when it reads as words, whatever zone it is shown in (`\"to midnight\"`, `\"until Wednesday, June 10 (all day)\"`), else nil: its clock time is to be written in the zone shown."
+  def end_words(%{local: _} = start_t, %{local: _} = end_t) do
+    s = own(start_t).local
+    e = own(end_t).local
+    start_day = DateTime.to_date(s)
+    end_day = DateTime.to_date(e)
+
+    cond do
+      end_day == start_day and end_of_day?(e) ->
+        l("to midnight")
+
+      end_day == Date.add(start_day, 1) and midnight?(e) ->
+        l("to midnight")
+
+      end_day != start_day and (midnight?(e) or end_of_day?(e)) ->
+        last_day = if midnight?(e), do: Date.add(end_day, -1), else: end_day
+        l("until %{day} (all day)", day: day_only(last_day))
+
+      true ->
+        nil
+    end
+  end
+
+  def end_words(_, _), do: nil
+
+  # a whole day (or days), in the event's own zone
+  defp all_day_text(start_t, end_t) do
+    s = DateTime.to_date(own(start_t).local)
+
+    last_day =
+      case end_t && own(end_t).local do
+        %DateTime{} = e ->
+          if midnight?(e), do: Date.add(DateTime.to_date(e), -1), else: DateTime.to_date(e)
+
+        _ ->
+          s
+      end
+
+    day = format(own(start_t).local, format: "EEE, MMM d, y")
+
+    if Date.compare(last_day, s) == :gt,
+      do: "#{day} #{l("until %{day} (all day)", day: day_only(last_day))}",
+      else: l("%{day} (all day)", day: day)
+  end
 
   defp gmt_label(0), do: "GMT"
 
@@ -806,6 +903,22 @@ defmodule Bonfire.Common.DatesTimes do
 
   def relative_day(_, _), do: nil
 
+  @doc "A `wall_time/2` map's day said as briefly as it stays clear, in its offset: Today or Tomorrow (`relative_day/2`), the weekday within the next 6 days, else the full day (`format_day/1`)."
+  def short_day(wall_time, now \\ DateTime.utc_now())
+
+  def short_day(%{local: local, offset: offset} = wall_time, %DateTime{} = now) do
+    today = now |> DateTime.add(offset || 0, :second) |> DateTime.to_date()
+    days = Date.diff(DateTime.to_date(local), today)
+
+    cond do
+      days in [0, 1] -> relative_day(wall_time, now)
+      days in 2..6 -> format(local, format: "EEEE")
+      true -> format_day(wall_time)
+    end
+  end
+
+  def short_day(_, _), do: nil
+
   @doc """
   A `wall_time/2` map as a day heading in two parts, `{lead, date}` (locale-aware): the lead is Today, Tomorrow or Yesterday (`relative_day/2`), else the weekday; the date leaves out the year when it is this year's. `{"Thursday", "November 19"}`, `{"Today", "Wednesday, November 25"}`, `{"Friday", "September 20, 2030"}`. Nil without a date. A shorter sibling of `format_day/1`.
   """
@@ -828,43 +941,42 @@ defmodule Bonfire.Common.DatesTimes do
   def day_heading(_, _), do: nil
 
   @doc """
-  Whether a span of `wall_time/2` maps is a whole day (or days): it starts at midnight, and has no end or ends at a midnight.
+  Whether a span of `wall_time/2` maps is a whole day (or days): it starts at midnight, and has no end or ends at a midnight (23:59 counts as one). Decided in the event's own zone, if the maps carry it as `:own`.
   """
-  def all_day?(%{local: s}, nil), do: midnight?(s)
-  def all_day?(%{local: s}, %{local: e}), do: midnight?(s) and midnight?(e)
+  def all_day?(%{local: _} = start_t, nil), do: midnight?(own(start_t).local)
+
+  def all_day?(%{local: _} = start_t, %{local: _} = end_t) do
+    e = own(end_t).local
+    midnight?(own(start_t).local) and (midnight?(e) or end_of_day?(e))
+  end
+
   def all_day?(_, _), do: false
 
   defp midnight?(dt), do: {dt.hour, dt.minute, dt.second} == {0, 0, 0}
 
   @doc """
-  The times of a span of `wall_time/2` maps, without its day (for under a heading that gives it, see `format_day/1`): `"8:00 AM – 9:00 AM (GMT)"`, an end on a later day with its date (`"7:00 PM → Sat, Sep 21 · 2:00 AM (GMT)"`), or nil for a whole day (`all_day?/2`), which the caller says as it likes.
+  The times of a span of `wall_time/2` maps, without its day (for under a heading that gives it, see `format_day/1`), worded as `format_range/2` does and with no zone (see `zone_label/2`): `"8:00 AM to 9:00 AM"`, `"7:00 PM to midnight"`, `"7:00 PM until Saturday, September 21 · 2:00 AM"`, `"7:00 PM until Sunday, September 22 (all day)"`, or nil for a whole day (`all_day?/2`), which the caller says as it likes.
   """
-  # `with_offset: false` leaves out the offset, for a caller that shows it apart (`offset_label/1`)
   def format_time_range(start_t, end_t \\ nil, opts \\ [])
 
   def format_time_range(%{local: s} = start_t, end_t, opts) do
-    offset = if opts[:with_offset] == false, do: "", else: " (#{gmt_label(start_t.offset)})"
-
     cond do
-      all_day?(start_t, end_t) ->
-        nil
-
-      is_nil(end_t) ->
-        "#{time_only(s)}#{offset}"
-
-      DateTime.to_date(s) == DateTime.to_date(end_t.local) ->
-        "#{time_only(s)} – #{time_only(end_t.local)}#{offset}"
-
-      true ->
-        "#{time_only(s)} → #{format(end_t.local, format: "EEE, MMM d")} · #{time_only(end_t.local)}#{offset}"
+      all_day?(start_t, end_t) -> nil
+      is_nil(end_t) -> time_only(s, opts)
+      true -> "#{time_only(s, opts)} #{end_wording(start_t, end_t, opts)}"
     end
   end
 
   def format_time_range(_, _, _), do: nil
 
-  @doc "The offset from UTC of a `wall_time/2` map, as `format_range/2` shows it: `\"GMT+2\"`."
+  @doc "The offset from UTC of a `wall_time/2` map: `\"GMT+2\"`."
   def offset_label(%{offset: offset}), do: gmt_label(offset)
   def offset_label(_), do: nil
+
+  @doc "The zone label to show beside the text of `format_range/2` or `format_time_range/2`: the offset of the clock times in it, nil for a whole day, which has none."
+  def zone_label(start_t, end_t \\ nil) do
+    if all_day?(start_t, end_t), do: nil, else: offset_label(start_t)
+  end
 
   @doc "Short calendar-chip parts of a `wall_time/2` map (locale-aware): `%{weekday: \"Mon\", day: \"8\", month: \"Jun\"}`."
   def chip_parts(%{local: local}) do
