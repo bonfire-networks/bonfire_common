@@ -30,6 +30,26 @@ defmodule Bonfire.Common.Settings.CalmTest do
     end
   end
 
+  # a consumer with per-knob transforms whose baseline counts its calls, as a costly baseline (one that reads caches or the network) would
+  defmodule CountingTuner do
+    @behaviour Calm
+
+    @impl Calm
+    def knobs, do: [:alpha, :beta, :gamma]
+
+    @impl Calm
+    def baseline do
+      Process.put(:calm_baseline_calls, Process.get(:calm_baseline_calls, 0) + 1)
+      %{alpha: 10, beta: 4, gamma: 100}
+    end
+
+    @impl Calm
+    def normalize_value(_knob, v), do: Bonfire.Common.Types.maybe_to_pos_integer(v)
+
+    def preset_transforms(:turbo), do: [alpha: {:set, 1}, beta: {:set, 2}, gamma: {:set, 3}]
+    def preset_transforms(_), do: nil
+  end
+
   @keys [preset: :preset, values: :values, toggles: :toggles]
   @config_keys [:preset, :values, :toggles, :preset_names, :multipliers, :groups]
 
@@ -58,6 +78,12 @@ defmodule Bonfire.Common.Settings.CalmTest do
       # eco halves; a knob that would hit 0 clamps to 1
       Config.put([ToyTuner, :multipliers], eco: 0.1)
       assert Calm.values_for_preset(ToyTuner, :eco) == %{alpha: 1, beta: 1, gamma: 10}
+    end
+
+    test "a preset with per-knob transforms reads the baseline once" do
+      Process.put(:calm_baseline_calls, 0)
+      assert Calm.values_for_preset(CountingTuner, :turbo) == %{alpha: 1, beta: 2, gamma: 3}
+      assert Process.get(:calm_baseline_calls) == 1
     end
 
     test "unknown presets (atom, string, garbage) fall back to the baseline/:default" do

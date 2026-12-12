@@ -111,8 +111,11 @@ defmodule Bonfire.Common.Settings.Calm do
       function_exported?(mod, :preset_transforms, 1) ->
         case mod.preset_transforms(preset) do
           transforms when is_list(transforms) ->
-            Enum.reduce(transforms, mod.baseline(), fn {knob, tf}, acc ->
-              Map.put(acc, knob, transform(mod, knob, Map.get(mod.baseline(), knob), tf))
+            # read once: a consumer's baseline can be costly (eg. cache or network reads)
+            baseline = mod.baseline()
+
+            Enum.reduce(transforms, baseline, fn {knob, tf}, acc ->
+              Map.put(acc, knob, transform(mod, knob, Map.get(baseline, knob), tf))
             end)
 
           _ ->

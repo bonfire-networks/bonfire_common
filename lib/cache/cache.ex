@@ -184,6 +184,7 @@ defmodule Bonfire.Common.Cache do
     * `:cache_key` - Custom cache key to use (defaults to auto-generated key based on function and args)
     * `:expire` - Time in milliseconds until the cache entry expires (defaults to #{@default_cache_ttl}ms)
     * `:check_env` - When set to false, bypasses error-retry logic in dev environment (defaults to true)
+    * `:group` - Any term naming a group of entries, which `remove_group/2` makes unreachable all at once. The entries of a removed group are not deleted: they stay in memory until their TTL or a prune and count toward the cache's size cap meanwhile, so for large values or long TTLs use a short `:expire`, or `remove/2` for keys you know (see `remove_group/2` for the details and other alternatives)
 
   ## Examples
 
@@ -226,6 +227,7 @@ defmodule Bonfire.Common.Cache do
   #   * otherwise  -> serve from cache (default)
   # Dispatch happens AFTER `:cache_key` is resolved, so explicit-key callers reset/refresh correctly.
   defp cache_dispatch(opts, module, fun, args) do
+    opts = maybe_put_group_in_key(opts)
     key = Keyword.fetch!(opts, :cache_key)
 
     case opts[:cache] do
@@ -241,6 +243,97 @@ defmodule Bonfire.Common.Cache do
 
       _ ->
         do_maybe_apply_cached(module, fun, args, opts)
+    end
+  end
+
+  # with a `:group`, the key also holds the group's current generation, so `remove_group/2` makes the old keys unreachable
+  defp maybe_put_group_in_key(opts) do
+    case opts[:group] do
+      nil -> opts
+      group -> Keyword.update!(opts, :cache_key, &"#{&1}:group-gen-#{generation(group, opts)}")
+    end
+  end
+
+  defp generation(group, opts), do: get!(group_key(group), opts) || 0
+
+  defp group_key(group) when is_binary(group) or is_atom(group),
+    do: "bonfire_cache_group:#{group}"
+
+  defp group_key(group), do: "bonfire_cache_group:#{inspect(group)}"
+
+  @doc """
+  Makes every result cached with `maybe_apply_cached/3` and the option `group: group` unreachable, so the next call runs the function again. The entries are not deleted: the group's generation, which is part of their keys, is increased, so they are never read again.
+
+  Limitations:
+    * The old entries stay in memory until their TTL (`expire:`, six hours by default) or until the cache is pruned, and until then they count toward the cache's size cap (`:bonfire_cache` holds at most 2,500 entries, and the pruning removes the least recently written first). Many groups removed often, or large values, or long TTLs, can crowd live entries out.
+    * The generation is stored with no expiry (an expired one would go back to 0 and bring the old entries back), so each group that was ever removed keeps one small entry.
+    * Two removals at once may count once, which still changes the generation.
+
+  Alternatives when that matters: pass a short `expire:` to the cached calls, or delete the keys yourself with `remove/2` when you know them.
+
+  ## Options
+    * `:cache_backend` and `:cache_store`, as for `put/3`
+  """
+  def remove_group(group, opts \\ []) do
+    put(
+      group_key(group),
+      generation(group, opts) + 1,
+      Keyword.merge(opts, expire: nil, async: false)
+    )
+
+    :ok
+  end
+
+  @doc """
+  Works out the entry cap of each Cachex store from the RAM of the instance, as a map of store name to cap.
+
+  Each cap is today's cap multiplied by `share` of the RAM in bytes, divided by the reference: the sum over the stores of today's cap times the store's average entry size in bytes. So at the reference size the caps are today's caps, and they grow in proportion to the RAM. A cap is at least 1. A store with no entry size in `:entry_bytes` keeps today's cap and is left out of the reference. With a RAM of `nil` (or not above 0) every store keeps today's cap.
+
+  Limitations and drawbacks:
+    * It is an estimate. The default `:entry_bytes` are averages of `:erlang.external_size/1` over the first 200 entries of each store, measured once on one instance. Another instance, with other content or other traffic, can have much bigger or smaller entries, so the memory the caches really use can be well above or below `share`.
+    * `:erlang.external_size/1` is the size of the term when serialised, which is not what the table holds in memory: `:ets.info(table, :memory)` (what `Cachex.inspect/2` reports as memory) is different, and leaves out binaries over 64 bytes, which are stored off the table. Values such as cached HTTP bodies are counted by the first and not by the second.
+    * Cachex caps by the number of entries, not by memory, so a store full of unusually big entries can use more than its share. The result only applies at boot (the caps are given to the cache hooks as they start): changing the RAM or the config later does nothing until a restart.
+    * The result does not count the caches of other libraries, nor the rest of the application.
+
+  Alternatives when that matters: set the cap of a store by hand (`BONFIRE_CACHE_MAX_ENTRIES` for `:bonfire_cache`), re-measure the average entry sizes on your own instance and set `:entry_bytes` in the config, or use a cache backend that limits memory (with the drawbacks of its own: the Nebulex local adapter evicts a whole generation at a time and measures memory the same way as ETS).
+
+  To size the caches from a fixed number of bytes instead of a part of the RAM, pass the budget in MB as `ram_mb` and `share: 1`.
+
+  ## Options
+    * `:share` - the part of the RAM (0 to 1) that the caches may use, from the config `:ram_share` of this module (default 0.05)
+    * `:caps` - a map of store name to today's cap, from the config `:caps` of this module
+    * `:entry_bytes` - a map of store name to the average size of an entry in bytes, from the config `:entry_bytes` of this module
+
+  ## Examples
+
+      iex> Bonfire.Common.Cache.caps_for_ram(nil, caps: %{a: 100}, entry_bytes: %{a: 1000})
+      %{a: 100}
+  """
+  def caps_for_ram(ram_mb, opts \\ []) do
+    caps =
+      Keyword.get_lazy(opts, :caps, fn -> Bonfire.Common.Config.get([__MODULE__, :caps], %{}) end)
+
+    entry_bytes =
+      Keyword.get_lazy(opts, :entry_bytes, fn ->
+        Bonfire.Common.Config.get([__MODULE__, :entry_bytes], %{})
+      end)
+
+    share =
+      Keyword.get_lazy(opts, :share, fn ->
+        Bonfire.Common.Config.get([__MODULE__, :ram_share], 0.05)
+      end)
+
+    reference =
+      Enum.sum(for {store, cap} <- caps, bytes = entry_bytes[store], do: cap * bytes)
+
+    if is_number(ram_mb) and ram_mb > 0 and reference > 0 do
+      factor = share * ram_mb * 1_048_576 / reference
+
+      Map.new(caps, fn {store, cap} ->
+        if entry_bytes[store], do: {store, max(1, round(cap * factor))}, else: {store, cap}
+      end)
+    else
+      caps
     end
   end
 

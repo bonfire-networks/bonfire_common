@@ -20,6 +20,10 @@ defmodule Bonfire.Common.RuntimeConfig do
   @yes? ~w(true yes 1)
   @no? ~w(false no none 0)
 
+  # The RAM in MB that the Cachex store caps are sized from, or nil to keep today's caps.
+  # TODO: the source of the RAM is not decided yet (`AVAILABLE_RAM_MB` is Postgres's own limit in the deploy recipe and is not set in the app container), so the caps stay at today's values until it is.
+  defp cache_ram_mb, do: nil
+
   def config do
     import Config
 
@@ -39,6 +43,31 @@ defmodule Bonfire.Common.RuntimeConfig do
         (System.get_env("IMPORT_ARCHIVE_LIMIT", "5000") |> String.to_integer()) * 1_000_000,
       max_archive_entries:
         System.get_env("IMPORT_ARCHIVE_MAX_ENTRIES", "100000") |> String.to_integer()
+
+    # Entry caps of the Cachex stores, fixed at boot (they are given to the cache hooks as the stores start, and activity_pub starts before the app, so they are worked out here). `BONFIRE_CACHE_MAX_ENTRIES` sets the `:bonfire_cache` cap by hand.
+    cache_caps = Bonfire.Common.Cache.caps_for_ram(cache_ram_mb())
+
+    cache_max_entries =
+      case Integer.parse(System.get_env("BONFIRE_CACHE_MAX_ENTRIES", "")) do
+        {max, _} when max > 0 -> max
+        _ -> cache_caps[:bonfire_cache]
+      end
+
+    # a store with no cap (the tunables are missing from the config) is left unset, so each store keeps its own default instead of getting `nil`
+    cache_limits =
+      Enum.reject(
+        [
+          cache_max_entries: cache_max_entries,
+          actor_cache_limit: cache_caps[:ap_actor_cache],
+          object_cache_limit: cache_caps[:ap_object_cache],
+          host_cache_limit: cache_caps[:ap_host_cache],
+          context_cache_limit: cache_caps[:ap_context_cache]
+        ],
+        fn {_key, cap} -> is_nil(cap) end
+      )
+
+    config :bonfire, Keyword.take(cache_limits, [:cache_max_entries])
+    config :activity_pub, Keyword.delete(cache_limits, :cache_max_entries)
 
     test_instance = System.get_env("TEST_INSTANCE")
 
@@ -696,6 +725,16 @@ defmodule Bonfire.Common.RuntimeConfig do
           read_only: true,
           env: "POOL_SIZE",
           repo_key: :pool_size
+        ],
+        # The cap is on the number of entries of the main cache store, fixed at boot: increase it for instances with more users (at least the number of users x 2 + 1). Cachex caps by count, not memory, so big entries use more memory (see `Bonfire.Common.Cache.caps_for_ram/2`). The row shows the cap in effect (`config_key`).
+        cache_max_entries: [
+          name: l("Cache size"),
+          layer: :elixir,
+          read_only: true,
+          env: "BONFIRE_CACHE_MAX_ENTRIES",
+          config_key: :cache_max_entries,
+          unit: l("entries"),
+          display_default: "2500"
         ],
         db_query_timeout: [
           name: l("Query timeout"),

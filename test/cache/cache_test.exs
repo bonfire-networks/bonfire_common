@@ -135,3 +135,117 @@ defmodule Bonfire.Common.CacheTest do
     end
   end
 end
+
+defmodule Bonfire.Common.CacheGroupTest do
+  use Bonfire.Common.DataCase, async: true
+
+  alias Bonfire.Common.Cache
+
+  defp key, do: "group_test:#{System.unique_integer([:positive])}"
+
+  test "a call cached with a group runs once, and again after the group is removed" do
+    group = "g1:#{System.unique_integer([:positive])}"
+    k = key()
+    {:ok, runs} = Agent.start_link(fn -> 0 end)
+
+    call = fn ->
+      Cache.maybe_apply_cached(fn -> Agent.update(runs, &(&1 + 1)) end, [],
+        cache_key: k,
+        group: group
+      )
+    end
+
+    call.()
+    call.()
+    assert 1 == Agent.get(runs, & &1)
+
+    Cache.remove_group(group)
+    call.()
+    assert 2 == Agent.get(runs, & &1)
+    call.()
+    assert 2 == Agent.get(runs, & &1)
+  end
+
+  test "removing a group leaves another group's call cached" do
+    g1 = "g1:#{System.unique_integer([:positive])}"
+    g2 = "g2:#{System.unique_integer([:positive])}"
+    k = key()
+    {:ok, runs} = Agent.start_link(fn -> 0 end)
+
+    call = fn group ->
+      Cache.maybe_apply_cached(fn -> Agent.update(runs, &(&1 + 1)) end, [],
+        cache_key: "#{k}:#{group}",
+        group: group
+      )
+    end
+
+    call.(g1)
+    call.(g2)
+    assert 2 == Agent.get(runs, & &1)
+
+    Cache.remove_group(g1)
+    call.(g2)
+    assert 2 == Agent.get(runs, & &1)
+    call.(g1)
+    assert 3 == Agent.get(runs, & &1)
+  end
+
+  test "a call with no group keeps its given key" do
+    k = key()
+    Cache.maybe_apply_cached(fn -> :stored end, [], cache_key: k)
+    assert {:ok, :stored} == Cache.get(k)
+  end
+
+  test "a call with no group keeps the key made from the function and arguments" do
+    arg = "group-test-#{System.unique_integer([:positive])}"
+    Cache.maybe_apply_cached({String, :upcase}, [arg])
+    assert {:ok, String.upcase(arg)} == Cache.get(Cache.key_for_call({String, :upcase}, [arg]))
+  end
+
+  describe "caps_for_ram/2" do
+    # the reference is 100*1000 + 50*2000 = 200_000 bytes; the share is 0.5 of 1 MB = 524_288 bytes, so each cap is today's cap x 2.62144
+    @caps %{a: 100, b: 50}
+    @entry_bytes %{a: 1000, b: 2000}
+
+    test "scales today's caps by the share in bytes over the reference" do
+      assert Cache.caps_for_ram(1, share: 0.5, caps: @caps, entry_bytes: @entry_bytes) == %{
+               a: 262,
+               b: 131
+             }
+    end
+
+    test "gives today's caps when the RAM is not known" do
+      assert Cache.caps_for_ram(nil, share: 0.5, caps: @caps, entry_bytes: @entry_bytes) == @caps
+    end
+
+    # b has no entry size: it keeps its cap and is left out of the reference (100 x 1000), so only a is scaled (x 5.24288)
+    test "a store without an entry size keeps today's cap" do
+      assert Cache.caps_for_ram(1, share: 0.5, caps: @caps, entry_bytes: %{a: 1000}) == %{
+               a: 524,
+               b: 50
+             }
+    end
+
+    test "a computed cap is at least 1" do
+      assert %{a: 1, b: 1} =
+               Cache.caps_for_ram(1, share: 0.0000001, caps: @caps, entry_bytes: @entry_bytes)
+    end
+
+    test "the defaults come from config and give a cap for each of the five stores" do
+      assert caps = Cache.caps_for_ram(nil)
+
+      assert Enum.sort(Map.keys(caps)) ==
+               Enum.sort([
+                 :bonfire_cache,
+                 :ap_actor_cache,
+                 :ap_object_cache,
+                 :ap_host_cache,
+                 :ap_context_cache
+               ])
+
+      assert caps.bonfire_cache == 2_500 and caps.ap_actor_cache == 20_000
+      assert %{bonfire_cache: bigger} = Cache.caps_for_ram(8192)
+      assert bigger > 2_500
+    end
+  end
+end
