@@ -7,6 +7,7 @@ defmodule Bonfire.Common.Settings.ValueType do
 
     * `:boolean` - `true`/`false`, or the texts `"true"`, `"on"`, `"1"`, `"yes"` and their opposites (`Bonfire.Common.Types.maybe_to_boolean/1`)
     * `:integer` - an integer, or a text that is one; `min:` and `max:` bound it
+    * `:float` - a number (stored as a float), or a text that is one; `min:` and `max:` bound it
     * `:string`, `:text` - a text (an atom or a number is turned into its text); `max:` bounds its length
     * `:markdown` - a text written in Markdown, checked as `:text`
     * `{:enum, values}` - one of `values`, stored exactly as declared: a string enum stores strings and an atom enum atoms, whichever form the value arrives in
@@ -24,7 +25,7 @@ defmodule Bonfire.Common.Settings.ValueType do
   use Bonfire.Common.Localise
   alias Bonfire.Common.Types
 
-  @scalar_types [:boolean, :integer, :string, :text, :markdown, :atom, :link, :image, :map]
+  @scalar_types [:boolean, :integer, :float, :string, :text, :markdown, :atom, :link, :image, :map]
 
   @doc "Whether `type` is a value type this module knows."
   def known?(type) when type in @scalar_types, do: true
@@ -62,6 +63,17 @@ defmodule Bonfire.Common.Settings.ValueType do
   end
 
   def cast(:integer, _value, _opts), do: {:error, l("must be a whole number")}
+
+  def cast(:float, value, opts) when is_number(value), do: bounded(value / 1, value, opts)
+
+  def cast(:float, value, opts) when is_binary(value) do
+    case Float.parse(String.trim(value)) do
+      {float, ""} -> bounded(float, float, opts)
+      _ -> {:error, l("must be a number")}
+    end
+  end
+
+  def cast(:float, _value, _opts), do: {:error, l("must be a number")}
 
   def cast(:markdown, value, opts), do: cast(:text, value, opts)
 
@@ -178,10 +190,10 @@ defmodule Bonfire.Common.Settings.ValueType do
 
   defp bounded(value, number, opts) do
     cond do
-      is_integer(opts[:min]) and number < opts[:min] ->
+      is_number(opts[:min]) and number < opts[:min] ->
         {:error, l("must be at least %{min}", min: opts[:min])}
 
-      is_integer(opts[:max]) and number > opts[:max] ->
+      is_number(opts[:max]) and number > opts[:max] ->
         {:error, l("must be at most %{max}", max: opts[:max])}
 
       true ->

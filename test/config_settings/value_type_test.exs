@@ -23,6 +23,20 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
     assert {:error, _} = ValueType.cast(:integer, 0, min: 1)
   end
 
+  test "float takes a number or its text, within min and max" do
+    assert {:ok, 1.5} = ValueType.cast(:float, "1.5")
+    assert {:ok, 1.5} = ValueType.cast(:float, 1.5)
+    assert {:ok, 2.0} = ValueType.cast(:float, 2)
+    assert {:ok, 2.0} = ValueType.cast(:float, " 2 ")
+    assert {:error, _} = ValueType.cast(:float, "abc")
+    assert {:error, _} = ValueType.cast(:float, "1.5x")
+    assert {:error, _} = ValueType.cast(:float, :two)
+    assert {:error, _} = ValueType.cast(:float, 0.5, min: 1)
+    assert {:error, _} = ValueType.cast(:float, "9.5", max: 6)
+    assert {:ok, 1.0} = ValueType.cast(:float, 1, min: 1)
+    assert ValueType.known?(:float)
+  end
+
   test "a string stays the text it is, and an atom or number becomes its text" do
     assert {:ok, "007"} = ValueType.cast(:string, "007")
     assert {:ok, "bonfire"} = ValueType.cast(:string, :bonfire)
