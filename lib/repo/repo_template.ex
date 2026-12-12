@@ -654,6 +654,9 @@ defmodule Bonfire.Common.RepoTemplate do
           stacktrace
         )
 
+        # raises in test so broken queries are not mistaken for empty results, warns in dev and logs in prod
+        err(exception, "A database error occurred", stacktrace: stacktrace)
+
         if fallback != false, do: fallback, else: reraise(exception, stacktrace)
       end
 
