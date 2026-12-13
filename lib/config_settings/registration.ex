@@ -298,7 +298,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
 
   # `labels:` as AST: a map literal whose keys are literal values and whose texts are strings or `l("text")`
   defp literal_labels?({:%{}, _, pairs}),
-    do: Enum.all?(pairs, fn {value, text} -> literal_label_value?(value) and literal_label_text?(text) end)
+    do:
+      Enum.all?(pairs, fn {value, text} ->
+        literal_label_value?(value) and literal_label_text?(text)
+      end)
 
   defp literal_labels?(_not_a_map_literal), do: false
 

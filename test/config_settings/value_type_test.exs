@@ -76,9 +76,14 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
   # every write path normalises, so `Bonfire.Me.Accounts.email_on_allowed_domain?/1` matches however a domain was typed
   test "a domain is stored normalised, in a list too" do
     assert {:ok, "example.com"} = ValueType.cast(:domain, "  @Example.COM ")
-    assert {:ok, ["myorg.com", "b.org"]} = ValueType.cast({:list, :domain}, ["MyOrg.com", "@b.org"])
+
+    assert {:ok, ["myorg.com", "b.org"]} =
+             ValueType.cast({:list, :domain}, ["MyOrg.com", "@b.org"])
+
     # "@" alone would store "", locking signups
-    assert {:ok, ["myorg.com"]} = ValueType.cast({:list, :domain}, ["myorg.com", "@", "MyOrg.com"])
+    assert {:ok, ["myorg.com"]} =
+             ValueType.cast({:list, :domain}, ["myorg.com", "@", "MyOrg.com"])
+
     assert {:error, _} = ValueType.cast(:domain, 42)
     assert ValueType.known?({:list, :domain})
   end
@@ -141,7 +146,12 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
 
     assert {:ok, :relative} = ValueType.cast(type, " relative ", stored_as: :atom)
     assert {:ok, :relative} = ValueType.cast(type, :relative, stored_as: :atom)
-    assert {:error, _} = ValueType.cast(type, "no_such_format_#{System.unique_integer([:positive])}", stored_as: :atom)
+
+    assert {:error, _} =
+             ValueType.cast(type, "no_such_format_#{System.unique_integer([:positive])}",
+               stored_as: :atom
+             )
+
     # without it, the language "en" (an existing atom too) stays a text
     assert {:ok, "en"} = ValueType.cast(type, "en")
   end
