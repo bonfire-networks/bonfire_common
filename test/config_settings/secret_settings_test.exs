@@ -14,6 +14,8 @@ defmodule Bonfire.Common.SecretSettingsTest do
   require Bonfire.Common.Settings
   require Bonfire.Common.Config
 
+  doctest Bonfire.Common.Secret, only: [encrypted?: 1], import: true
+
   @env "SECRET_SETTINGS_TEST_VAR"
   @plain_key [:bonfire_common, :env_probe]
   @secret_key [:bonfire_common, :secret_probe, :key]
@@ -218,12 +220,33 @@ defmodule Bonfire.Common.SecretSettingsTest do
       Application.put_env(:bonfire_common, :secret_probe, key: "from_the_config")
       assert {:ok, _} = put_instance(@secret_key, @value)
 
-      # the vault's key changed, or something else wrote the config
-      Config.put(@secret_key, "not encrypted text")
+      # the vault's key changed: a ciphertext tagged by a key the vault no longer has
+      {:ok, foreign} =
+        Cloak.Ciphers.AES.GCM.encrypt(@value,
+          tag: "BF1:00000000",
+          key: :crypto.strong_rand_bytes(32),
+          iv_length: 12
+        )
+
+      Config.put(@secret_key, Base.encode64(foreign))
 
       read = Settings.get(@secret_key, nil, @secret_opts)
       assert "from_the_config" == Secret.reveal(read)
       assert {:default_from_env, @env} == Secret.source(read)
+    end
+
+    # a key stored before it was read as a secret, eg. an API key a settings field saved as text
+    test "a stored value in plain text is used as it is, and saving it again encrypts it" do
+      assert {:ok, _} = put_instance(@secret_key, @value)
+      Config.put(@secret_key, "plain-text-api-key")
+
+      read = Settings.get(@secret_key, nil, @secret_opts)
+      assert "plain-text-api-key" == Secret.reveal(read)
+      assert :instance == Secret.source(read)
+
+      assert {:ok, _} = put_instance(@secret_key, "plain-text-api-key")
+      refute Jason.encode!(stored_json()) =~ "plain-text-api-key"
+      assert "plain-text-api-key" == Settings.get(@secret_key, nil, @secret_opts) |> Secret.reveal()
     end
 
     test "an undeclared key is stored as before" do

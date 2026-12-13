@@ -179,7 +179,7 @@ defmodule Bonfire.Common.Settings do
     __get__([key], default, opts)
   end
 
-  # A read with `type: :secret`: the most specific value set, as a `Bonfire.Common.Secret` that says where it came from (`Secret.source/1`), or the default when none is. The layers, most specific first: the current user's own (`:user`), the instance's stored value (`:instance`), then the layers the app config holds below it, which are read from the config key itself (the config files, then the environment as `config/runtime.exs` fills it: `{:default_from_env, var}` when the read names the variable, else `:config`), then `default_from_env:` itself (the variable, whose `_FILE` variant is read too, for a key the runtime config does not fill). A stored value is the vault's ciphertext (see `encrypt_secrets/1`); one that cannot be decrypted (the vault's key changed) is logged and skipped, so the layer below applies.
+  # A read with `type: :secret`: the most specific value set, as a `Bonfire.Common.Secret` that says where it came from (`Secret.source/1`), or the default when none is. The layers, most specific first: the current user's own (`:user`), the instance's stored value (`:instance`), then the layers the app config holds below it, which are read from the config key itself (the config files, then the environment as `config/runtime.exs` fills it: `{:default_from_env, var}` when the read names the variable, else `:config`), then `default_from_env:` itself (the variable, whose `_FILE` variant is read too, for a key the runtime config does not fill). A stored value is the vault's ciphertext (see `encrypt_secrets/1`); one that cannot be decrypted (the vault's key changed) is logged and skipped, so the layer below applies, while one stored in plain text (saved before the key was read as a secret) is used until saved again.
   # The user's layer is asked only with a `current_user` in the options; `scope: :instance` skips it.
   defp get_secret(keys, default, otp_app, opts) do
     own =
@@ -203,12 +203,17 @@ defmodule Bonfire.Common.Settings do
             secret
 
           {:error, _} ->
-            error(
-              keys,
-              "a stored secret setting could not be decrypted, so the next layer is used"
-            )
+            if Secret.encrypted?(stored) do
+              error(
+                keys,
+                "a stored secret setting could not be decrypted, so the next layer is used"
+              )
 
-            nil
+              nil
+            else
+              warn(keys, "a secret setting is stored in plain text until saved again")
+              Secret.new(stored, source)
+            end
         end
 
       _ ->
