@@ -102,7 +102,7 @@ defmodule Bonfire.Common.Settings do
         [:ui, :theme, :accent], nil, context
       )
 
-  One read site per key declares it; the other reads stay `get/3`. The declaration is metadata (`name:`, `description:`, `category:`, `group:`, `keywords:`) plus two rules that `set/2`, `put/3` and `put_raw/3` apply to every write of the key:
+  One read site per key declares it; the other reads stay `get/3`. The declaration is metadata (`name:`, `description:`, `category:`, `keywords:`, `placeholder:` for a text, `upload:` for an image, see `Bonfire.UI.Common.DeclaredSettingLive.upload/1`) plus two rules that `set/2`, `put/3` and `put_raw/3` apply to every write of the key:
 
     * `type:` - the value type, which a write is cast to and checked against (see `Bonfire.Common.Settings.ValueType`), with `min:` and `max:` where the type takes them. A literal type that isn't one is a compile error. Not to be confused with the read option `type: :secret`, which stays an option of the read.
     * `scopes:` - the scopes the key may be stored at (eg. `[:instance]`, or `[:user, :instance]` for a member setting whose instance value is the default); a write at another scope is refused. `:user` also allows the account scope.
@@ -1233,23 +1233,32 @@ defmodule Bonfire.Common.Settings do
     result
   end
 
-  # a user's language also fills their account's, if it has none
+  # a user's language also fills their account's, if it has none; `set_locale` writes it module first, a generated settings row extension first
   defp do_set_with_hooks(
          %{Bonfire.Common.Localise.Cldr => %{default_locale: locale}} = attrs,
          opts
-       ) do
+       ),
+       do: set_language(attrs, locale, opts)
+
+  defp do_set_with_hooks(
+         %{bonfire_common: %{Bonfire.Common.Localise.Cldr => %{default_locale: locale}}} = attrs,
+         opts
+       ),
+       do: set_language(attrs, locale, opts)
+
+  defp do_set_with_hooks(attrs, opts) do
+    result = do_set(attrs, opts)
+    maybe_reset_caches(attrs)
+    result
+  end
+
+  defp set_language(attrs, locale, opts) do
     result = do_set(attrs, opts)
 
     with {:ok, _} <- result do
       maybe_put_account_language(locale, check_scope(e(attrs, :scope, nil), opts), opts)
     end
 
-    maybe_reset_caches(attrs)
-    result
-  end
-
-  defp do_set_with_hooks(attrs, opts) do
-    result = do_set(attrs, opts)
     maybe_reset_caches(attrs)
     result
   end
