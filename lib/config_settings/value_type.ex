@@ -12,9 +12,12 @@ defmodule Bonfire.Common.Settings.ValueType do
     * `:markdown` - a text written in Markdown, checked as `:text`
     * `{:enum, values}` - one of `values`, stored exactly as declared: a string enum stores strings and an atom enum atoms, whichever form the value arrives in
     * `{:enum_from, keys}` - one of the values listed in the app config at `keys` when the value is written (eg. `{:enum_from, [:ui, :font_families]}`), checked as `{:enum, values}`
+    * `{:enum_from_fun, {module, fun}}` - an option of `module.fun(context)`, a list of `{value, label}` worked out for whoever views the setting (eg. the groups they can see). A write (or boot) has no viewer to ask, so only the shape is checked: a text, stored trimmed, or with `stored_as: :atom` the existing atom of that text, never a new one
     * `:atom` - an atom, or a text naming an atom that exists
+    * `:domain` - a domain name, stored trimmed, lowercased and without a leading `@` (`Bonfire.Common.Text.normalize_domain/1`), so a comparison with a domain normalised the same way matches however it was typed; a `{:list, :domain}` drops items left empty and repeats
     * `{:list, type}` - a list (or a form's `%{"0" => ..., "1" => ...}`) of values of `type`; `max:` bounds its length. A list replaces what is stored rather than merging into it
     * `:link` - a `%{name: label, url: address}` with a label, going to a safe address (`Bonfire.Common.URIs.safe_link?/1`)
+    * `:url` - an address alone, a web address or a page of this instance (`Bonfire.Common.URIs.safe_link?/1`), stored trimmed
     * `:image` - the address of an image: a web address or a path of this instance (`Bonfire.Common.URIs.safe_link?/1`), as an upload stores it
     * `:map` - a map
 
@@ -33,7 +36,9 @@ defmodule Bonfire.Common.Settings.ValueType do
     :text,
     :markdown,
     :atom,
+    :domain,
     :link,
+    :url,
     :image,
     :map
   ]
@@ -42,6 +47,7 @@ defmodule Bonfire.Common.Settings.ValueType do
   def known?(type) when type in @scalar_types, do: true
   def known?({:enum, values}) when is_list(values) and values != [], do: true
   def known?({:enum_from, keys}) when is_list(keys) and keys != [], do: true
+  def known?({:enum_from_fun, {module, fun}}) when is_atom(module) and is_atom(fun), do: true
   def known?({:list, type}), do: known?(type)
   def known?(_), do: false
 
@@ -104,6 +110,11 @@ defmodule Bonfire.Common.Settings.ValueType do
     end
   end
 
+  def cast(:domain, value, _opts) when is_binary(value),
+    do: {:ok, Bonfire.Common.Text.normalize_domain(value)}
+
+  def cast(:domain, _value, _opts), do: {:error, l("must be a domain name")}
+
   def cast({:enum, values}, value, _opts) do
     text = to_text(value)
 
@@ -124,6 +135,20 @@ defmodule Bonfire.Common.Settings.ValueType do
       _ -> {:error, l("has no options to pick from")}
     end
   end
+
+  def cast({:enum_from_fun, _fun}, value, opts) when is_binary(value) do
+    text = String.trim(value)
+    if opts[:stored_as] == :atom, do: existing_atom(text), else: {:ok, text}
+  end
+
+  def cast({:enum_from_fun, _fun}, value, opts)
+      when is_atom(value) and not is_boolean(value) do
+    if opts[:stored_as] == :atom,
+      do: {:ok, value},
+      else: {:error, l("is not one of the options")}
+  end
+
+  def cast({:enum_from_fun, _fun}, _value, _opts), do: {:error, l("is not one of the options")}
 
   def cast(:atom, value, _opts) when is_atom(value), do: {:ok, value}
 
@@ -157,7 +182,7 @@ defmodule Bonfire.Common.Settings.ValueType do
         end
       end)
       |> case do
-        {:ok, items} -> {:ok, Enum.reverse(items)}
+        {:ok, items} -> {:ok, items |> Enum.reverse() |> tidy_list(type)}
         error -> error
       end
     end
@@ -184,6 +209,16 @@ defmodule Bonfire.Common.Settings.ValueType do
 
   def cast(:link, _value, _opts), do: {:error, l("must be a link with a label and an address")}
 
+  def cast(:url, value, _opts) when is_binary(value) do
+    url = String.trim(value)
+
+    if Bonfire.Common.URIs.safe_link?(url),
+      do: {:ok, url},
+      else: {:error, l("must be an address starting with http(s):// or a page here, like /about")}
+  end
+
+  def cast(:url, _value, _opts), do: {:error, l("must be an address")}
+
   def cast(:image, value, _opts) when is_binary(value) do
     url = String.trim(value)
 
@@ -198,6 +233,17 @@ defmodule Bonfire.Common.Settings.ValueType do
   def cast(:map, _value, _opts), do: {:error, l("must be a map")}
 
   def cast(_unknown, value, _opts), do: {:ok, value}
+
+  # never a new atom: a value only ever names an option the code already has
+  defp existing_atom(text) do
+    {:ok, String.to_existing_atom(text)}
+  rescue
+    ArgumentError -> {:error, l("is not one of the options")}
+  end
+
+  # "@" normalises to "", which would turn the signup domain gate on with nothing allowed
+  defp tidy_list(items, :domain), do: items |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+  defp tidy_list(items, _type), do: items
 
   defp bounded(value, number, opts) do
     cond do

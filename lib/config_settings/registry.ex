@@ -108,8 +108,14 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  # whether going up from `slug` comes back to it
-  defp category_in_cycle?(slug, tree) do
+  @doc """
+  Whether going up from `slug` through its parents in `tree` (shaped like `category_tree/0`) comes back to it. A category under a cycle without being in it is not. Public for the settings pages, which list an orphan category under "Other" but give one in a cycle no page: both have `path: nil`.
+
+      iex> tree = %{a: %{parent: :b}, b: %{parent: :a}, c: %{parent: :a}, d: %{parent: :missing}}
+      iex> Enum.map([:a, :c, :d], &Bonfire.Common.ConfigSettingsRegistry.category_in_cycle?(&1, tree))
+      [true, false, false]
+  """
+  def category_in_cycle?(slug, tree) do
     Stream.unfold({tree[slug][:parent], []}, fn
       {nil, _seen} ->
         nil
@@ -961,7 +967,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp with_row_default(declaration, read_site_default) do
     declaration
     |> Keyword.get(:default, read_site_default)
-    |> then(&Bonfire.Common.Settings.ValueType.cast(declaration[:type], &1))
+    |> then(&Bonfire.Common.Settings.ValueType.cast(declaration[:type], &1, declaration))
     |> case do
       {:ok, value} -> Keyword.put(declaration, :default, value)
       _ -> Keyword.put(declaration, :default, nil)

@@ -73,6 +73,16 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
     refute ValueType.replaces?(:map)
   end
 
+  # every write path normalises, so `Bonfire.Me.Accounts.email_on_allowed_domain?/1` matches however a domain was typed
+  test "a domain is stored normalised, in a list too" do
+    assert {:ok, "example.com"} = ValueType.cast(:domain, "  @Example.COM ")
+    assert {:ok, ["myorg.com", "b.org"]} = ValueType.cast({:list, :domain}, ["MyOrg.com", "@b.org"])
+    # "@" alone would store "", locking signups
+    assert {:ok, ["myorg.com"]} = ValueType.cast({:list, :domain}, ["myorg.com", "@", "MyOrg.com"])
+    assert {:error, _} = ValueType.cast(:domain, 42)
+    assert ValueType.known?({:list, :domain})
+  end
+
   test "a link needs a label and a safe address" do
     assert {:ok, %{name: "About", url: "/about"}} =
              ValueType.cast(:link, %{"name" => " About ", "url" => "/about"})
@@ -105,6 +115,35 @@ defmodule Bonfire.Common.Settings.ValueTypeTest do
     assert {:error, _} = ValueType.cast({:enum_from, [:value_type_test_fonts]}, "Comic Sans")
     assert {:error, _} = ValueType.cast({:enum_from, [:value_type_test_no_options]}, "Inter")
     assert ValueType.known?({:enum_from, [:ui, :font_families]})
+  end
+
+  test "a url is a safe address alone" do
+    assert {:ok, "https://example.com/form"} = ValueType.cast(:url, " https://example.com/form ")
+    assert {:ok, "/about"} = ValueType.cast(:url, "/about")
+    assert {:error, _} = ValueType.cast(:url, "javascript:alert(1)")
+    # a link is a label and an address, a url only the address
+    assert {:error, _} = ValueType.cast(:url, %{name: "Form", url: "/about"})
+    assert ValueType.known?(:url)
+  end
+
+  # its options are worked out for a viewer, and a write has none, so only the shape is checked
+  test "an enum from a function takes a text, whatever the options" do
+    type = {:enum_from_fun, {__MODULE__, :no_options}}
+
+    assert {:ok, "01ABC"} = ValueType.cast(type, " 01ABC ")
+    assert {:error, _} = ValueType.cast(type, %{id: "01ABC"})
+    assert ValueType.known?(type)
+    refute ValueType.known?({:enum_from_fun, "not a function"})
+  end
+
+  test "an enum from a function declared `stored_as: :atom` stores the existing atom, and refuses a text that is none" do
+    type = {:enum_from_fun, {__MODULE__, :no_options}}
+
+    assert {:ok, :relative} = ValueType.cast(type, " relative ", stored_as: :atom)
+    assert {:ok, :relative} = ValueType.cast(type, :relative, stored_as: :atom)
+    assert {:error, _} = ValueType.cast(type, "no_such_format_#{System.unique_integer([:positive])}", stored_as: :atom)
+    # without it, the language "en" (an existing atom too) stays a text
+    assert {:ok, "en"} = ValueType.cast(type, "en")
   end
 
   test "an unknown type lets the value through, and known?/1 says it's unknown" do

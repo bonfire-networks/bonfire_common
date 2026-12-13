@@ -1161,22 +1161,46 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
   end
 
-  test "`labels:` written as a list is a compile error, not a page that breaks" do
-    assert_raise CompileError, ~r/labels:/, fn ->
-      Code.compile_string("""
-      defmodule Bonfire.Common.SettingsDeclarationsTest.ListLabels do
-        use Bonfire.Common.Settings
+  # the registry keeps the labels as written, so anything but texts in a map literal reaches the settings page as code (a computed map crashed every page listing the row)
+  test "`labels:` that isn't a map literal of texts is a compile error, not a page that breaks" do
+    for {name, labels} <- [
+          {"ListLabels", ~S|[on: "On", off: "Off"]|},
+          {"ComputedLabels", ~S|Map.new([:on, :off], &{&1, l("Choice")})|},
+          {"BoundLabels", ~S|%{on: l("%{state} on", state: "Now"), off: l("Off")}|}
+        ] do
+      assert_raise CompileError, ~r/labels:/, fn ->
+        Code.compile_string("""
+        defmodule Bonfire.Common.SettingsDeclarationsTest.#{name} do
+          use Bonfire.Common.Settings
 
-        def read,
-          do:
-            Settings.declare_and_get(
-              [type: {:enum, [:on, :off]}, labels: [on: "On", off: "Off"]],
-              [:declared_probe, :list_labels],
-              nil
-            )
+          def read,
+            do:
+              Settings.declare_and_get(
+                [type: {:enum, [:on, :off]}, labels: #{labels}],
+                [:declared_probe, :refused_labels],
+                nil
+              )
+        end
+        """)
       end
-      """)
     end
+  end
+
+  test "control: `labels:` as a map literal of texts and `l/1` texts compiles" do
+    assert [{_, _}] =
+             Code.compile_string("""
+             defmodule Bonfire.Common.SettingsDeclarationsTest.LiteralLabels do
+               use Bonfire.Common.Settings
+
+               def read,
+                 do:
+                   Settings.declare_and_get(
+                     [type: {:enum, [:on, :off, 5]}, labels: %{:on => l("On"), :off => "Off", 5 => l("5 km")}],
+                     [:declared_probe, :literal_labels],
+                     nil
+                   )
+             end
+             """)
   end
 
   test "`access:` in a wrong shape is a compile error, not a save refused at runtime" do

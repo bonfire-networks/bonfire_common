@@ -77,4 +77,13 @@ defmodule Bonfire.Common.SettingsOneScopeByIdTest do
       Settings.get(@key, nil, current_user_id: user.id, one_scope_only: true)
     end
   end
+
+  # a blank at a member's scope stores no key, so the value falls back; at instance scope a blank is kept as `nil` on purpose (#1649)
+  test "a member's later blank write removes the key they had stored" do
+    user = Bonfire.Me.Fake.fake_user!()
+    assert {:ok, _} = Settings.put(@key, "theirs", current_user: user, scope: :user)
+
+    assert {:ok, _} = Settings.put(@key, "", current_user: user, scope: :user)
+    assert nil == Settings.get(@key, nil, scope: user.id, one_scope_only: true, preload: true)
+  end
 end

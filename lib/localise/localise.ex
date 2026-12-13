@@ -465,6 +465,24 @@ defmodule Bonfire.Common.Localise do
     |> locales_with_names()
   end
 
+  @doc """
+  The languages a settings select offers, as `{locale, name}` options, each name followed by how much of the interface is translated to it when that is known (`Bonfire.Common.Localise.Gettext.Coverage.translated_label/1`). Takes a context only as `{:enum_from_fun, _}` passes one.
+
+  The name is wrapped in Unicode isolate marks (U+2068 … U+2069), as an option takes its direction from its first strong letter and a right-to-left name would reverse the share after it.
+  """
+  def locale_options(_context \\ nil) do
+    for {locale, name} <- known_locales_names_localised() do
+      {to_string(locale),
+       <<0x2068::utf8>> <>
+         name <>
+         <<0x2069::utf8>> <>
+         case Bonfire.Common.Localise.Gettext.Coverage.translated_label(locale) do
+           nil -> ""
+           label -> " · " <> label
+         end}
+    end
+  end
+
   @doc "The language of the interface text, for the `lang` of the page's root element: the Gettext locale with `-` for `_` (`fr-FR` for `fr_FR`)."
   def html_lang,
     do: Gettext.get_locale(Bonfire.Common.Localise.Gettext) |> String.replace("_", "-")

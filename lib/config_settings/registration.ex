@@ -227,16 +227,18 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
           "#{Macro.to_string(type)} is not a settings value type (see Bonfire.Common.Settings.ValueType): types are semantic, not widget names, eg. :boolean rather than :toggle"
     end
 
-    # `labels:` is a map of value to text: a settings page reads it as one (`Bonfire.UI.Common.DeclaredSettingLive.options/1`), and only a map literal keeps its `l/1` texts when the registry is built (`ConfigSettingsRegistry.localise/1`), so a list here would break the page rather than only look different
+    # `labels:` is a map of value to text: a settings page reads it as one (`Bonfire.UI.Common.DeclaredSettingLive.options/1`), and the registry keeps only a map literal of texts and `l/1` texts (`ConfigSettingsRegistry.localise/1`), so anything else (a list, a computed map, `l/2` with bindings) would reach the page as code and break it rather than only look different
     case Keyword.fetch(declaration, :labels) do
-      {:ok, labels} when is_list(labels) ->
-        raise CompileError,
-          file: caller.file,
-          line: caller.line,
-          description:
-            "`labels:` is a map of each value to its text, eg. `labels: %{nested: l(\"Nested\"), 3 => l(\"3 levels\")}`, not a list"
+      {:ok, labels} ->
+        if not literal_labels?(labels) do
+          raise CompileError,
+            file: caller.file,
+            line: caller.line,
+            description:
+              "`labels:` is a map written out, of each value to a text or `l(\"text\")`, eg. `labels: %{nested: l(\"Nested\"), 3 => l(\"3 levels\")}`: not a list, a computed map, or `l/2` with bindings, which the settings registry can't keep (got #{Macro.to_string(labels)})"
+        end
 
-      _ ->
+      :error ->
         :ok
     end
 
@@ -290,8 +292,22 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   # the values are AST here (eg. `~w(...)`), checked when the registry is built
   defp literal_type_known?({:enum, _values}), do: true
   defp literal_type_known?({:enum_from, _keys}), do: true
+  defp literal_type_known?({:enum_from_fun, _fun}), do: true
   defp literal_type_known?({:list, inner}), do: literal_type_known?(inner)
   defp literal_type_known?(_not_literal), do: :unknown
+
+  # `labels:` as AST: a map literal whose keys are literal values and whose texts are strings or `l("text")`
+  defp literal_labels?({:%{}, _, pairs}),
+    do: Enum.all?(pairs, fn {value, text} -> literal_label_value?(value) and literal_label_text?(text) end)
+
+  defp literal_labels?(_not_a_map_literal), do: false
+
+  defp literal_label_value?(value),
+    do: is_atom(value) or is_binary(value) or is_number(value)
+
+  defp literal_label_text?(text) when is_binary(text), do: true
+  defp literal_label_text?({:l, _, [text]}) when is_binary(text), do: true
+  defp literal_label_text?(_), do: false
 
   @unregistrable "settings declarations need `use Bonfire.Common.Settings` (or `use Bonfire.Common.Config`) in the module, not only `require`, or the declaration is never registered"
 
