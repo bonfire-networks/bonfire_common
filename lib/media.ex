@@ -336,6 +336,14 @@ defmodule Bonfire.Common.Media do
         fallback_return: nil
       )
 
+  # a link to a remote file that has a file of its own (eg. one a media provider holds for us): its URL is the file's, as `Bonfire.Files.inline_url/1` has it, not the origin's
+  def image_url(%{file: %{id: _, storage: _}, path: "http" <> _} = media, opts),
+    do:
+      Utils.maybe_apply(Files.ImageUploader, :remote_url, [media, nil, opts],
+        fallback_return: nil
+      )
+      |> url_if_image()
+
   def image_url(%{path: "http" <> _ = url} = _media, _opts), do: url_if_image(url)
 
   def image_url(%{path: _} = media, opts) do
