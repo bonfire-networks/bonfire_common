@@ -874,6 +874,18 @@ defmodule Bonfire.Common.RuntimeConfig do
         do: skip,
         else: [:bypass] ++ skip
 
+    # skip tests that need FASP when the extensions providing it aren't in this build (e.g. the community flavour)
+    skip =
+      if Code.ensure_loaded?(Fasp.Peer) and Code.ensure_loaded?(Bonfire.Fasp),
+        do: skip,
+        else: [:fasp] ++ skip
+
+    # skip tests that build their fixtures with the Image library when it isn't in this build (e.g. the community flavour)
+    skip =
+      if Code.ensure_loaded?(Image),
+        do: skip,
+        else: [:image_lib] ++ skip
+
     # skip browser automation tests in CI
     skip =
       if ci? || is_nil(chromedriver_path),
