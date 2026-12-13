@@ -17,7 +17,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   alias Bonfire.Common.ModuleAnalyzer
   alias Bonfire.Common.Settings.ValueType
 
-  @localised_keys [:name, :description, :keywords]
+  @localised_keys [:name, :description, :keywords, :label, :unit]
 
   # the warnings that make `mix bonfire.settings.gaps --strict` fail: a declaration that is duplicated, conflicts with an opt-out, or can't be enforced (invalid, an unknown type, a leading `:*`, a duplicate category, a category with no way up to a root, a declared key with no `category:`), and a secret key read without `type: :secret` in another module; an undeclared key is listed, not a failure, and so is default drift
   @strict_warnings [

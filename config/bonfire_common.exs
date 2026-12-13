@@ -11,13 +11,15 @@ compile_all_locales? =
   (System.get_env("COMPILE_ALL_LOCALES") not in no? and config_env() == :prod) or
     System.get_env("COMPILE_ALL_LOCALES") in yes?
 
+#  fr_CA is a good test case for regional locale with underscore
 locales =
   if compile_all_locales?,
-    do: [default_locale, "fr", "fr-CA", "es", "it"],
-    else: [default_locale, "fr-CA"]
+    do: [default_locale, "fr", "fr-FR", "fr_CA", "es", "it"],
+    else: [default_locale, "fr_CA"]
 
 config :bonfire_common,
   otp_app: :bonfire,
+  app_module: Bonfire.Application,
   # absolute, as the Gettext backend compiles from bonfire_common's own dir, which holds bonfire_common's own catalogues
   localisation_path: Path.expand("../priv/localisation", __DIR__),
   ecto_repos: [Bonfire.Common.Repo]

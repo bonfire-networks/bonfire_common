@@ -880,11 +880,29 @@ defmodule Bonfire.Common.RuntimeConfig do
         do: skip,
         else: [:fasp] ++ skip
 
-    # skip tests that build their fixtures with the Image library when it isn't in this build (e.g. the community flavour)
+    # skip tests that depend on behaviour only the Image library gives (reading or editing an image with it) when it isn't in this build (e.g. the community flavour)
     skip =
       if Code.ensure_loaded?(Image),
         do: skip,
         else: [:image_lib] ++ skip
+
+    # skip tests that need some image tool (the Image library, libvips or ImageMagick) to resize or read the size of an image, when this machine has none. Found as the upload code finds them, through bonfire_files (called at runtime, as it may not be in this build)
+    # TODO: the tests that force one tool (the `vipsthumbnail` and `webpmux` branches in bonfire_files' animated_emoji_upload_test and images_test) carry this tag, so on a machine with some tools but not that one they fail instead of being skipped: give each its own check of that tool, as the `convert` ones have
+    skip =
+      if Enum.any?(
+           [Image, "vipsthumbnail", "vipsheader", "convert", "magick", "identify"],
+           fn tool ->
+             Bonfire.Common.Utils.maybe_apply(
+               Bonfire.Files.MediaEdit,
+               :choose_executable,
+               [:image_tool, tool],
+               fallback_return: nil,
+               no_argument_rescue: true
+             )
+           end
+         ),
+         do: skip,
+         else: [:image_tool] ++ skip
 
     # skip browser automation tests in CI
     skip =
