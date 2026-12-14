@@ -839,6 +839,7 @@ defmodule Bonfire.Common.Localise.Gettext.Helpers do
   end
 
   # public for `mix bonfire.localise.extract`, which extracts settings declarations' strings into the domain they're translated in
+  # The domain for a module or an OTP app. An app name is its own domain even when the app is not loaded yet, eg. `l("Spotlight", [], nil, :bonfire_ui_me)` compiling in a dep that compiles before `bonfire_ui_me`. A module that no loaded app knows (eg. the caller, while its own app compiles) takes the app of the Mix project being compiled, so a module from another dep that has not compiled yet gets the wrong domain: name that dep's app (or pass a string domain) instead.
   @doc false
   def extension_name(nil) do
     "bonfire_common"
@@ -853,15 +854,19 @@ defmodule Bonfire.Common.Localise.Gettext.Helpers do
       _not_a_known_module ->
         case Application.spec(module_or_app) do
           nil ->
-            mix =
-              if Code.ensure_loaded?(Mix.Project),
-                do: Mix.Project.get()
-
-            if mix, do: to_string(mix.project()[:app])
+            if String.starts_with?(Atom.to_string(module_or_app), "Elixir."),
+              do: mix_project_app(),
+              else: to_string(module_or_app)
 
           _known_app_spec ->
             to_string(module_or_app)
         end
     end
+  end
+
+  defp mix_project_app do
+    mix = if Code.ensure_loaded?(Mix.Project), do: Mix.Project.get()
+
+    if mix, do: to_string(mix.project()[:app])
   end
 end
