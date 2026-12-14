@@ -572,8 +572,11 @@ defmodule Bonfire.Common.Text do
     if opts[:content_format] == :markdown do
       markdown_to_html_and_mark(content, opts)
     else
-      debug("skipping processing of content that starts with an HTML tag")
-      maybe_mark_trailing_hashtags(content, opts)
+      debug("skipping markdown for content that starts with an HTML tag")
+
+      content
+      |> sanitize_html(opts)
+      |> maybe_mark_trailing_hashtags(opts)
     end
   end
 
@@ -1089,6 +1092,20 @@ defmodule Bonfire.Common.Text do
   end
 
   defp blank_inline?(nodes), do: trim_trailing_inline(nodes) == []
+
+  # HTML that skips markdown is sanitized only when the caller asks for it (`sanitize: true` or its own options), with the same options markdown output is sanitized with
+  defp sanitize_html(html, opts) do
+    if opts[:sanitize] in [nil, false] do
+      html
+    else
+      sanitize = mdex_options(opts)[:sanitize]
+
+      if sanitize && Extend.module_enabled?(MDEx),
+        do: MDEx.safe_html(html, sanitize: sanitize, escape: [content: false]),
+        # without MDEx, the sanitizer used for stored content (which escapes when it is missing too)
+        else: maybe_sane_html(html)
+    end
+  end
 
   defp parse_markdown_document(markdown, opts) do
     if Extend.module_enabled?(MDEx),
@@ -1622,6 +1639,7 @@ defmodule Bonfire.Common.Text do
   As `maybe_sane_html/1`, with the sanitising an import source's admin chose for its articles' bodies:
 
   - `:imported`: keeps more of an imported article's structure (see `Bonfire.Common.Text.SanitizeImportedHTML`), still without anything that could run;
+  - `:page`: as `:imported`, also keeping utility classes, for the pages and sections an instance's writers make (see `Bonfire.Common.Text.SanitizePageHTML`);
   - `:unsafe`: the HTML as it came, for a source whose authors are trusted (whoever can write raw HTML there could then run script here);
   - anything else (`:strict`, nil): `maybe_sane_html/1`.
   """
@@ -1630,6 +1648,14 @@ defmodule Bonfire.Common.Text do
       Bonfire.Common.Text.SanitizeImportedHTML.sanitize(content)
     else
       maybe_sane_html(content)
+    end
+  end
+
+  def maybe_sane_html(content, :page) when is_binary(content) do
+    if Extend.module_enabled?(Bonfire.Common.Text.SanitizePageHTML) do
+      Bonfire.Common.Text.SanitizePageHTML.sanitize(content)
+    else
+      maybe_sane_html(content, :imported)
     end
   end
 
@@ -1696,13 +1722,37 @@ defmodule Bonfire.Common.Text do
 
       iex> markdown_to_text(nil)
       nil
+
+  Paragraphs and headings are kept apart by a blank line, and line breaks and list items start a new line, so the text reads right outside the app (a calendar, an email's plain part); in HTML these show as spaces. Lists get no bullet or number, links keep their text but lose their URL, and tables run together.
+
+      iex> markdown_to_text("It's **on**\\n\\nBring food")
+      "It's on\\n\\nBring food"
+
+      iex> markdown_to_text("<p>Fish &amp; chips<br>at 6</p><ul><li>a</li><li>b</li></ul>")
+      "Fish & chips\\nat 6\\n\\na\\nb"
   """
   def markdown_to_text(content) do
     case maybe_markdown_to_html(content) do
       # parsed rather than stripped with `text_only/1` on the string, which leaves entities such as `&amp;` for the template to escape again
-      html when is_binary(html) -> html |> as_lazy_html() |> text_only() |> String.trim()
-      _ -> nil
+      html when is_binary(html) ->
+        html
+        |> mark_line_breaks()
+        |> as_lazy_html()
+        |> text_only()
+        |> String.replace(~r/\n{3,}/, "\n\n")
+        |> String.trim()
+
+      _ ->
+        nil
     end
+  end
+
+  # new lines after the blocks and breaks, replacing the whitespace the markdown renderer puts between them
+  defp mark_line_breaks(html) do
+    html
+    |> String.replace(~r/\r\n?/, "\n")
+    |> String.replace(~r{(</(?:p|div|h[1-6])>)\s*}i, "\\1\n\n")
+    |> String.replace(~r{(<br\s*/?>|</li>)\s*}i, "\\1\n")
   end
 
   @doc """

@@ -15,6 +15,7 @@ defmodule Bonfire.Common.Settings.ValueType do
     * `{:enum_from_fun, {module, fun}}` - an option of `module.fun(context)`, a list of `{value, label}` worked out for whoever views the setting (eg. the groups they can see). A write (or boot) has no viewer to ask, so only the shape is checked: a text, stored trimmed, or with `stored_as: :atom` the existing atom of that text, never a new one
     * `:atom` - an atom, or a text naming an atom that exists
     * `:domain` - a domain name, stored trimmed, lowercased and without a leading `@` (`Bonfire.Common.Text.normalize_domain/1`), so a comparison with a domain normalised the same way matches however it was typed; a `{:list, :domain}` drops items left empty and repeats
+    * `{:ordered_subset, options}` - some of `options`, in the order given: a list of them as texts (stored as texts, repeats dropped), where `options` is a list of values, checked here, or `{module, fun}` as for `{:enum_from_fun, {module, fun}}` (`module.fun(context)`, a list of `{value, label}`), of which only the shape is checked on a write. The settings page shows it as a "Shown, in order" list and a "Hidden" one (what is not in the value). A write replaces the list, so an option that is added to the options later is hidden for whoever saved a list before. An empty list shows nothing
     * `{:list, type}` - a list (or a form's `%{"0" => ..., "1" => ...}`) of values of `type`; `max:` bounds its length. A list replaces what is stored rather than merging into it
     * `:link` - a `%{name: label, url: address}` with a label, going to a safe address (`Bonfire.Common.URIs.safe_link?/1`)
     * `:url` - an address alone, a web address or a page of this instance (`Bonfire.Common.URIs.safe_link?/1`), stored trimmed
@@ -48,11 +49,14 @@ defmodule Bonfire.Common.Settings.ValueType do
   def known?({:enum, values}) when is_list(values) and values != [], do: true
   def known?({:enum_from, keys}) when is_list(keys) and keys != [], do: true
   def known?({:enum_from_fun, {module, fun}}) when is_atom(module) and is_atom(fun), do: true
+  def known?({:ordered_subset, values}) when is_list(values) and values != [], do: true
+  def known?({:ordered_subset, {module, fun}}) when is_atom(module) and is_atom(fun), do: true
   def known?({:list, type}), do: known?(type)
   def known?(_), do: false
 
   @doc "Whether a value of `type` replaces what is stored rather than being merged into it."
   def replaces?({:list, _}), do: true
+  def replaces?({:ordered_subset, _}), do: true
   def replaces?(_), do: false
 
   @doc """
@@ -160,6 +164,30 @@ defmodule Bonfire.Common.Settings.ValueType do
   end
 
   def cast(:atom, _value, _opts), do: {:error, l("is not a known value")}
+
+  def cast({:ordered_subset, source}, value, opts) do
+    with {:ok, items} <- cast({:list, :string}, value, opts) do
+      items = items |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == "")) |> Enum.uniq()
+
+      # a list of options is checked here; options worked out when viewed (`{module, fun}`) have no viewer to ask, so only the shape is
+      case source do
+        values when is_list(values) ->
+          allowed = Enum.map(values, &enum_text/1)
+
+          case Enum.reject(items, &(&1 in allowed)) do
+            [] ->
+              {:ok, items}
+
+            unknown ->
+              {:error,
+               l("is not one of the options: %{values}", values: Enum.join(unknown, ", "))}
+          end
+
+        _ ->
+          {:ok, items}
+      end
+    end
+  end
 
   def cast({:list, type}, %{} = value, opts) when not is_struct(value) do
     case indexed_list(value) do

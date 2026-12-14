@@ -293,6 +293,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   defp literal_type_known?({:enum, _values}), do: true
   defp literal_type_known?({:enum_from, _keys}), do: true
   defp literal_type_known?({:enum_from_fun, _fun}), do: true
+  defp literal_type_known?({:ordered_subset, _options}), do: true
   defp literal_type_known?({:list, inner}), do: literal_type_known?(inner)
   defp literal_type_known?(_not_literal), do: :unknown
 
