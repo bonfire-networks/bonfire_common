@@ -246,7 +246,9 @@ defmodule Bonfire.Common.SecretSettingsTest do
 
       assert {:ok, _} = put_instance(@secret_key, "plain-text-api-key")
       refute Jason.encode!(stored_json()) =~ "plain-text-api-key"
-      assert "plain-text-api-key" == Settings.get(@secret_key, nil, @secret_opts) |> Secret.reveal()
+
+      assert "plain-text-api-key" ==
+               Settings.get(@secret_key, nil, @secret_opts) |> Secret.reveal()
     end
 
     test "an undeclared key is stored as before" do
