@@ -368,7 +368,10 @@ defmodule Bonfire.Common.Changelog.Github.DataGrabber do
          {:ok, %{body: body}} <-
            Neuron.query(query, nil,
              url: @github_graphql_url,
-             headers: [{"authorization", "Bearer #{token}"}]
+             headers: [{"authorization", "Bearer #{token}"}],
+             # a constant URL, never from users or remote servers. On GitHub-hosted CI runners the SSRF guard refuses it with `:reserved_address`
+             # TODO: find out what api.github.com resolves to on the runners (the guard now logs it) and drop this if it's fixable there
+             ssrf_check: false
            ),
          {:ok, parsed_body} <- (is_binary(body) and Jason.decode(body)) || {:ok, body} do
       {:ok, parsed_body}
