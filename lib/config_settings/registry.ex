@@ -1043,18 +1043,20 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   # `if:` comes first: a row that doesn't apply is hidden even from those who may edit it
   defp with_row_access(rows, scope, opts) do
-    context = viewer_context(opts)
+    context = viewer_context(opts, scope)
 
     rows
     |> Enum.filter(fn {_keys, declaration} -> shown_to?(declaration[:if], context) end)
     |> with_verbs_access(scope, opts)
   end
 
-  defp viewer_context(opts) do
+  # with the scope being shown, so an `if:` can hide a row from members and keep it for admins
+  defp viewer_context(opts, scope) do
     case opts[:socket] do
       %{assigns: %{__context__: context}} -> context
       _ -> opts[:context] || Map.new(Keyword.take(opts, [:current_user, :current_account]))
     end
+    |> Map.put(:settings_scope, scope)
   end
 
   @doc """
@@ -1135,7 +1137,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         []
 
       words ->
-        context = viewer_context(opts)
+        context = viewer_context(opts, scope)
 
         opts[:data]
         |> search_index()
