@@ -17,9 +17,15 @@ defmodule Bonfire.Common.ObanPresetsTest do
     Config.put([ObanPresets, :queues], %{})
     Config.put([ObanPresets, :prioritised_groups], %{})
 
-    on_exit(fn -> Enum.each(@keys, &Config.delete([ObanPresets, &1])) end)
+    on_exit(fn -> Enum.each(@keys, &delete_config/1) end)
 
     :ok
+  end
+
+  # with its OTP app, as `Config.put/2` finds it: `Config.delete/1` looks in the top-level app, and the value would stay for the tests after these
+  defp delete_config(key) do
+    [otp_app | _] = Config.keys_tree(ObanPresets)
+    Config.delete([ObanPresets, key], otp_app)
   end
 
   # sets the queue groups for the test and puts the configured ones back after it
@@ -179,6 +185,21 @@ defmodule Bonfire.Common.ObanPresetsTest do
       assert effective[:federator_outgoing] == default[:federator_outgoing]
     end
 
+    test "a prioritised group leaves out a queue this instance doesn't run" do
+      Config.put([ObanPresets, :managed_queues], [:federator_incoming_mentions, :import])
+      Config.put([ObanPresets, :prioritised_groups], %{interactions: true})
+
+      effective = ObanPresets.effective_limits()
+
+      refute Map.has_key?(effective, :federator_incoming_follows)
+
+      assert effective[:federator_incoming_mentions] ==
+               ObanPresets.limits_for(:turbo)[:federator_incoming_mentions]
+
+      # the save hook adds the limits up
+      assert ObanPresets.apply_current() == :ok
+    end
+
     test "a non-prioritised group leaves its queues at the preset baseline" do
       Config.put([ObanPresets, :preset], :default)
       Config.put([ObanPresets, :prioritised_groups], %{interactions: false})
@@ -226,7 +247,7 @@ defmodule Bonfire.Common.ObanPresetsTest do
     setup do
       # a known ceiling, so these don't depend on the repo's configured pool
       Config.put([ObanPresets, :max_queue_limit], 20)
-      on_exit(fn -> Config.delete([ObanPresets, :max_queue_limit]) end)
+      on_exit(fn -> delete_config(:max_queue_limit) end)
       :ok
     end
 

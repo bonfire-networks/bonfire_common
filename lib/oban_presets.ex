@@ -59,12 +59,15 @@ defmodule Bonfire.Common.ObanPresets do
     if total > pool, do: {total, pool}
   end
 
-  # a prioritised group = its queues at the turbo level, on top of the preset
+  # a prioritised group = its queues at the turbo level, on top of the preset; a queue this instance doesn't run has no such level, and a `nil` limit would break the totals and the boot config
   @impl Calm
   def toggle_transforms(group_opts) do
+    managed = managed_queues()
+
     group_opts
     |> Keyword.get(:queues, [])
     |> List.wrap()
+    |> Enum.filter(&(&1 in managed))
     |> Map.new(&{&1, {:preset_level, :turbo}})
   end
 
