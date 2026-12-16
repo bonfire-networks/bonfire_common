@@ -65,12 +65,420 @@ defmodule Bonfire.Common.Import do
   @doc "Checks an uploaded account archive zip and lists what it holds (see `staged_items/1`), without importing anything yet."
   def stage_archive(zip_path), do: stage_archive(:archive, zip_path)
 
-  @doc "Stages `path` with the source registered as `type` (a key of `archive_sources/0`, as an atom or as the string a form sends)."
-  def stage_archive(type, path) do
+  @doc """
+  Stages the file at `path`, or the one `{:url, link}` points to, with the source registered as `type` (a key of `archive_sources/0`, as an atom or as the string a form sends).
+
+  A link is fetched to a temp file, which the source stages as it does an upload, and which is removed after. It is fetched through `Bonfire.Common.HTTP`, which refuses private addresses, and is capped at the upload limit (`[Bonfire.UI.Social.ImportLive, :max_upload_size]`). `webcal://` is fetched as `https://`, and Google Calendar's `calendar/render?cid=<link>` as its `cid`.
+
+  Option `headers:` (a list of `{name, value}`) is sent with a link's request, as a sync sends `If-None-Match` and `If-Modified-Since`; a link that answers `304 Not Modified` then gives `{:ok, :not_modified}`.
+
+  Option `body_path:` (a match of `detect_link/2`) stages from that already downloaded file instead of fetching the link again; `body_headers:` (its response headers, as `detect_link/2` returns them) give the staged import its `etag` and `last_modified`, and `headers:` has no use. The file is left where it is for the caller to remove. A source that stages from the link itself (`stage_link/2`) ignores them, and is given option `unfurled:` (the match's, from `detect_link/2`) to read instead of fetching the page again. `unfurled:` is always the unfurl of the link being staged. When that link was found on a pasted page (a match whose link is not the pasted one), the page's unfurl is given as option `page_unfurled:` instead, for a source that reads a hint from the page (eg. a ticket site); a source that stages from its own link has no use for it, and it is not kept in the staged import's options.
+
+  Limitations: a link that needs a login (eg. Facebook's export link) answers a web page, which is refused; the file is only checked by the source, not by its type; there is no way to send a login, and `headers:` is ignored for an uploaded file.
+  """
+  def stage_archive(type, path_or_link, opts \\ []) do
     case archive_source(type) do
       nil -> {:error, l("This kind of import isn't available")}
-      source -> source.stage(path)
+      source -> stage_source(source, path_or_link, opts)
     end
+  end
+
+  @doc """
+  Stages the link with the picked source (`type`, as `stage_archive/3`), and when that finds nothing, with every other source that claims it (`stage_detected/2`).
+
+  The picked source finds nothing when it returns an error or stages no item that can be imported. Then the other sources are asked: when any of them stages something, returns `{:ok, %{staged: list, fediverse: link, picked: label}}` as `stage_detected/2` does, with `picked` the label of the picked source. When none does, returns what the picked source returned, so its own error is the one shown. When the picked source stages something, returns it as `stage_archive/3` does. `opts` go to the picked source's `stage_archive/3`.
+
+  Limitations: the link may be fetched twice, once by the picked source and once by detection; the picked source's error is not shown when another source can read the link; a fediverse object at the link is not offered, only sources that stage. Alternative to read a link with no type picked: `stage_detected/2`.
+  """
+  def stage_link_or_detect(link, type, opts \\ []) do
+    picked = archive_source(type)
+    first = stage_archive(type, {:url, link}, opts)
+
+    if picked && nothing_staged?(first) do
+      others = Enum.reject(archive_sources(), fn {_key, source} -> source == picked end)
+
+      case stage_detected(link, sources: others) do
+        {:ok, %{staged: [_ | _]} = result} ->
+          # what the picked source staged with nothing to import is not kept
+          with {:ok, %{dir: dir}} when is_binary(dir) <- first,
+               true <- staged_dir?(dir),
+               do: File.rm_rf(dir)
+
+          {:ok, Map.put(result, :picked, picked.import_source_label())}
+
+        _ ->
+          first
+      end
+    else
+      first
+    end
+  end
+
+  defp nothing_staged?({:ok, %{items: items}}), do: not Enum.any?(items, & &1.importable?)
+  defp nothing_staged?({:ok, _other}), do: false
+  defp nothing_staged?(_error), do: true
+
+  # a source that stages from the link itself (`Bonfire.Common.ImportModule` `stage_link/1`) isn't given a fetched file
+  defp stage_source(source, {:url, link}, opts) do
+    if Code.ensure_loaded?(source) and function_exported?(source, :stage_link, 2) do
+      # the form's other fields for this source, kept so a sync can stage again with them
+      fields =
+        opts
+        |> Keyword.drop([:headers, :body_path, :body_headers, :unfurled, :page_unfurled])
+        |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+
+      with {:ok, staged} <-
+             source.stage_link(link, fields ++ Keyword.take(opts, [:unfurled, :page_unfurled])) do
+        staged = from_link(staged, staged[:link] || link, [])
+
+        {:ok,
+         if(fields == [], do: staged, else: Map.put(staged, :stage_options, Map.new(fields)))}
+      end
+    else
+      stage_fetched(source, link, opts)
+    end
+  end
+
+  defp stage_fetched(source, link, opts) do
+    if is_binary(opts[:body_path]),
+      do: stage_downloaded(source, link, opts),
+      else: stage_download(source, link, opts)
+  end
+
+  # already downloaded by `detect_link/2`
+  defp stage_downloaded(source, link, opts) do
+    with {:ok, url} <- link_url(link),
+         {:ok, staged} <- source.stage(opts[:body_path]),
+         do: {:ok, from_link(staged, url, opts[:body_headers] || [])}
+  end
+
+  defp stage_download(source, link, opts) do
+    with {:ok, path, url, headers} <- fetch_link(link, opts[:headers] || []) do
+      try do
+        with {:ok, staged} <- source.stage(path), do: {:ok, from_link(staged, url, headers)}
+      after
+        File.rm(path)
+      end
+    else
+      :not_modified -> {:ok, :not_modified}
+      other -> other
+    end
+  end
+
+  # a file given to a source that only reads a link gets that source's own message about what to give
+  defp stage_source(source, path, _opts) do
+    if link_only?(source), do: source.stage_link(nil, []), else: source.stage(path)
+  end
+
+  @doc """
+  Whether a source can only be staged from a link: it has `stage_link/2` and no `stage/1`. `type` is a source's key (an atom, or the string a form sends) or its module.
+
+  Limitations: found by reflection on the loaded module, so a type that names no enabled source, and nil, are not link-only (false); a source that has both, or neither, isn't either. Alternative for a source that takes a file as well as a link: give it both functions.
+  """
+  def link_only?(type) do
+    source = if is_atom(type) and Code.ensure_loaded?(type), do: type, else: archive_source(type)
+
+    not is_nil(source) and Code.ensure_loaded?(source) and
+      function_exported?(source, :stage_link, 2) and
+      not function_exported?(source, :stage, 1)
+  end
+
+  # what staged from a link adds: where it came from (`link`, as fetched) and the headers to ask again with (`etag`, `last_modified`), and on each importable item the option to keep importing from the link (see `Bonfire.Social.Import.Subscriptions`)
+  defp from_link(staged, url, headers) do
+    keep = %{key: :keep_importing, label: l("Keep importing from this link"), default: false}
+
+    items =
+      for item <- staged.items do
+        if item.importable?,
+          do: Map.update(item, :options, [keep], &(List.wrap(&1) ++ [keep])),
+          else: item
+      end
+
+    staged
+    |> Map.put(:items, items)
+    |> Map.merge(%{
+      link: url,
+      etag: header(headers, "etag"),
+      last_modified: header(headers, "last-modified")
+    })
+  end
+
+  defp header(headers, name),
+    do: Enum.find_value(headers, fn {k, v} -> String.downcase(k) == name && v end)
+
+  # the link's file, in a temp file the caller removes. Options: `allow_html: true` takes a web page too, `dir:` is where to write it (the system temp dir by default)
+  defp fetch_link(link, request_headers, opts \\ []) do
+    with {:ok, url} <- link_url(link),
+         {:ok, %{status: 200, body: stream, headers: headers}} <-
+           fetch(
+             url,
+             request_headers,
+             Config.get([Bonfire.UI.Social.ImportLive, :max_upload_size], 500_000_000),
+             opts[:allow_html] == true
+           ) do
+      path =
+        Path.join(
+          opts[:dir] || System.tmp_dir!(),
+          "link-#{Needle.UID.generate()}#{Path.extname(URI.parse(url).path || "")}"
+        )
+
+      try do
+        stream |> Enum.into(File.stream!(path))
+        {:ok, path, url, headers}
+      rescue
+        e in Bonfire.Common.HTTP.Error ->
+          File.rm(path)
+          error(e, l("This link could not be fetched"))
+      end
+    else
+      {:ok, %{status: 304}} -> :not_modified
+      {:ok, %{status: status}} -> error(status, l("This link could not be fetched"))
+      {:error, message} when is_binary(message) -> {:error, message}
+      {:error, reason} -> error(reason, l("This link could not be fetched"))
+    end
+  end
+
+  defp fetch(url, headers, max_bytes, allow_html?) do
+    Bonfire.Common.HTTP.get_stream(url, headers,
+      follow_redirects: 5,
+      max_body_bytes: max_bytes,
+      check_headers: fn _status, headers ->
+        case Enum.find_value(headers, fn {k, v} -> String.downcase(k) == "content-type" && v end) do
+          "text/html" <> _ when not allow_html? ->
+            {:error,
+             l("This link gave a web page, not a file: download the file and upload it instead")}
+
+          _ ->
+            :ok
+        end
+      end
+    )
+  end
+
+  # a link as people paste it, as the URL to fetch: a calendar app's `webcal://` is `https://`, and Google Calendar's "add by link" page holds the calendar's own link as its `cid`
+  defp link_url(link) when is_binary(link) do
+    case URI.parse(String.trim(link)) do
+      %URI{scheme: scheme} = uri when scheme in ["webcal", "webcals"] ->
+        link_url(URI.to_string(%{uri | scheme: "https"}))
+
+      %URI{scheme: scheme, host: host, path: "/calendar/render", query: query}
+      when scheme in ["http", "https"] and is_binary(host) and is_binary(query) ->
+        case URI.decode_query(query) do
+          %{"cid" => cid} when cid != "" -> link_url(cid)
+          _ -> error(link, l("This link isn't one that can be fetched"))
+        end
+
+      %URI{scheme: scheme, host: host} = uri
+      when scheme in ["http", "https"] and is_binary(host) ->
+        {:ok, URI.to_string(uri)}
+
+      _ ->
+        error(link, l("This link isn't one that can be fetched"))
+    end
+  end
+
+  defp link_url(link), do: error(link, l("This link isn't one that can be fetched"))
+
+  @doc """
+  Finds which import sources can read a pasted link, best first, downloading and unfurling it once.
+
+  The link is fetched like `stage_archive/3` fetches one (through `Bonfire.Common.HTTP`, which refuses private addresses, capped at the upload limit; `webcal://` is fetched as `https://`) except that a web page is accepted, and kept in a temp file. It is unfurled from that file (`Unfurl.unfurl_html/3`, with no favicon or oEmbed request, so `oembed` is nil), and each source adopting `Bonfire.Common.ImportModule` with `detect_link/2` is asked to claim it with the result (see that callback).
+
+  Returns `{:ok, matches}`, each `%{source:, label:, score:, link:, body_path:, headers:, unfurled:, page_unfurled:}`: the source's key and label, its score, the link to stage with it, and, when that link is the pasted one, the downloaded file, its response headers and what unfurl read from it, to stage from with `stage_archive/3`'s `body_path:`, `body_headers:` and `unfurled:` (so no second request). `page_unfurled` is what unfurl read from the pasted page, on every match: for a match whose link is another one (a feed, a venue's client link) `unfurled` is nil and only `page_unfurled` is set, so a source can read hints from the page it was found on. `[]` when no source claims the link. The files are in a staging dir that is removed after the usual retention, or sooner by removing the dir of `body_path`; with no match it is removed at once.
+
+  Option `sources:` (`[key: module]`) asks only those, instead of every one of `archive_sources/0`.
+
+  Costs one request for the pasted link. Each match whose link is another one costs its own request when it is staged. Limitations: a source without `detect_link/2` is never returned, so choose it with the type dropdown instead; a page that builds its content in JavaScript shows only what its HTML holds; only the pasted link is read, never what it links to, apart from what a source asks to stage.
+  """
+  def detect_link(link, opts \\ []) do
+    with {:ok, matches, _fediverse} <- detect(link, opts), do: {:ok, matches}
+  end
+
+  @actor_types ~w(Person ProfilePage Organization Group Application Service)
+
+  @doc """
+  Whether the page unfurled says it is about an account (`:account`) or something else (`:post`), from its `og:type` (`profile`) and its JSON-LD types (`Person`, `ProfilePage`, `Organization`...). It reads only what the page gave, and fetches nothing.
+
+  Limitation: a page that declares neither is taken for a post.
+  """
+  def activitypub_kind(%{} = unfurled) do
+    # unfurl keeps the Open Graph tags without their `og:` prefix
+    og_type = get_in(unfurled, [:facebook, "type"])
+
+    json_ld_types =
+      for %{"@type" => type} <- List.wrap(unfurled[:json_ld]), t <- List.wrap(type), do: t
+
+    if og_type == "profile" or Enum.any?(json_ld_types, &(&1 in @actor_types)),
+      do: :account,
+      else: :post
+  end
+
+  defp detect(link, opts) do
+    sources = opts[:sources] || archive_sources()
+
+    with {:ok, dir} <- make_staging_dir() do
+      case detect_fetched(link, dir, sources) do
+        {:ok, [_ | _], _} = found ->
+          enqueue_archive_cleanup(dir)
+          found
+
+        other ->
+          File.rm_rf(dir)
+          other
+      end
+    end
+  end
+
+  @doc """
+  The ActivityPub object a link points at, when what `detect_link/2` unfurled for it says so: its `application/activity+json` (or `application/ld+json` with the ActivityStreams profile) alternate link, or the link itself when it answered with one of those types. Nil otherwise.
+
+  Limitation: it only reads what the page declares, so a fediverse page that doesn't link its object (or builds the link with JavaScript) isn't found; it doesn't check the object exists.
+  """
+  def activitypub_link(%{} = unfurled) do
+    ap_type? = fn type ->
+      type = type |> to_string() |> String.downcase()
+
+      String.starts_with?(type, "application/activity+json") or
+        (String.starts_with?(type, "application/ld+json") and
+           String.contains?(type, "https://www.w3.org/ns/activitystreams"))
+    end
+
+    cond do
+      ap_type?.(unfurled[:content_type] || "") -> unfurled[:url]
+      feed = Enum.find(List.wrap(unfurled[:feeds]), &ap_type?.(&1.type)) -> feed.href
+      true -> nil
+    end
+  end
+
+  @doc """
+  Detects which sources can read a pasted link (`detect_link/2`) and stages each of them, so the person can pick among what every one offers.
+
+  Returns `{:ok, %{staged: staged_list, fediverse: link}}`: `staged_list` is best match first, each as `stage_archive/3` returns it plus `detected: %{label:, best?:, link:}` (the source's label, whether it is the best match, whose items are the ones to tick by default, and the pasted link, which a kept link is listed under), `[]` when no source reads the link; `fediverse` is `%{link:, kind:}` for the link's ActivityPub object (`activitypub_link/1`, `activitypub_kind/1`), or nil; nothing is fetched or created for it. When no source reads the link and none is a fediverse object, it is the error of the first match that failed to stage, if any. A match that fails to stage while another succeeds is left out (and logged). The pasted link's downloaded file is removed once they are staged. Options go to `detect_link/2`.
+
+  Costs one request for the pasted link, then what each match's staging costs: none for a source staging from the pasted link (it is staged from the file already downloaded), one for a feed a page links, two for a Spektrix venue. All of them run before the person picks. Limitation: the matches are staged one after the other.
+  """
+  def stage_detected(link, opts \\ []) do
+    with {:ok, matches, fediverse} <- detect(link, opts) do
+      try do
+        results =
+          matches
+          |> Enum.with_index()
+          |> Enum.map(fn {match, i} ->
+            with {:ok, staged} <- stage_match(match) do
+              {:ok,
+               Map.put(staged, :detected, %{
+                 label: match.label,
+                 best?: i == 0,
+                 link: String.trim(link)
+               })}
+            end
+          end)
+
+        case {for({:ok, staged} <- results, do: staged), results} do
+          {[], []} ->
+            {:ok, %{staged: [], fediverse: fediverse}}
+
+          # nothing to import from it, but it is a fediverse object
+          {[], [error | _]} when is_nil(fediverse) ->
+            error
+
+          {staged, _} ->
+            for {:error, e} <- results, do: warn(e, "A detected source could not stage the link")
+            {:ok, %{staged: staged, fediverse: fediverse}}
+        end
+      after
+        for %{body_path: path} when is_binary(path) <- matches,
+            dir = Path.dirname(path),
+            staged_dir?(dir),
+            do: File.rm_rf(dir)
+      end
+    end
+  end
+
+  defp stage_match(%{body_path: path} = match) when is_binary(path),
+    do:
+      stage_archive(match.source, {:url, match.link},
+        body_path: path,
+        body_headers: match.headers,
+        unfurled: match.unfurled,
+        page_unfurled: match.page_unfurled
+      )
+
+  defp stage_match(match),
+    do: stage_archive(match.source, {:url, match.link}, page_unfurled: match.page_unfurled)
+
+  defp detect_fetched(link, dir, sources) do
+    with {:ok, path, url, headers} <- fetch_link(link, [], allow_html: true, dir: dir) do
+      unfurled = unfurl_fetched(url, path, headers)
+
+      matches =
+        for {key, source} <- sources,
+            Code.ensure_loaded?(source) and function_exported?(source, :detect_link, 2),
+            {score, match_link} <- List.wrap(source.detect_link(url, unfurled)) do
+          pasted? = match_link in [url, link]
+
+          %{
+            source: key,
+            label: source.import_source_label(),
+            score: score,
+            link: match_link,
+            body_path: if(pasted?, do: path),
+            headers: if(pasted?, do: headers),
+            unfurled: if(pasted?, do: unfurled),
+            page_unfurled: unfurled
+          }
+        end
+
+      fediverse =
+        with link when is_binary(link) <- activitypub_link(unfurled),
+             do: %{link: link, kind: activitypub_kind(unfurled)}
+
+      {:ok, Enum.sort_by(matches, & &1.score, :desc), fediverse}
+    end
+  end
+
+  # unfurl parses the file we already downloaded (`Unfurl.unfurl/2` would fetch the link again, and ask oEmbed providers and Wikipedia about it), so the link is requested once. A non-HTML answer's body is left in the file, as unfurl drops it
+  defp unfurl_fetched(url, path, headers) do
+    content_type =
+      case header(headers, "content-type") do
+        type when is_binary(type) ->
+          type |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+
+        _ ->
+          nil
+      end
+
+    unfurled =
+      with true <- read_for_unfurl?(path, content_type),
+           {:ok, unfurled} when is_map(unfurled) <-
+             Unfurl.unfurl_html(url, File.read!(path),
+               skip_fetches: true,
+               collect_links: true,
+               extra: %{status_code: 200}
+             ) do
+        unfurled
+      else
+        # not a page: as `Unfurl.unfurl/2` does, only what it is
+        false ->
+          %{status_code: 200, content_type: content_type}
+
+        other ->
+          debug(other, "Could not unfurl the link, detecting from its content type only")
+          %{content_type: content_type}
+      end
+
+    # unfurl calls any page it parses `text/html`, including the XML it takes for one
+    unfurled = if content_type, do: Map.put(unfurled, :content_type, content_type), else: unfurled
+
+    Map.merge(unfurled, %{url: url, body_path: path, headers: headers})
+  end
+
+  # a page is read up to the size unfurl itself reads
+  defp read_for_unfurl?(path, content_type) do
+    max = Unfurl.Fetcher.max_body_bytes()
+
+    (is_nil(content_type) or String.contains?(content_type, ["html", "xml"])) and
+      match?({:ok, %{size: size}} when size <= max, File.stat(path))
   end
 
   @doc """
@@ -172,9 +580,15 @@ defmodule Bonfire.Common.Import do
   @doc """
   Starts importing the picked items of a staged import into `user`'s account, in the background: saves `staged` in its dir and queues one job that prepares the import (see `perform/1`), which then queues the items' jobs. So a slow source (many authors' users to make, a live fetch) never holds up the person who clicked.
 
-  `keys` are the picked items' keys, and `ticked` the values of the options ticked (see `Bonfire.Common.ImportModule.t:item/0`), both as the form sent them. Returns `{:ok, job}`, or an error when nothing importable was picked.
+  `keys` are the picked items' keys, and `ticked` the values of the options ticked (see `Bonfire.Common.ImportModule.t:item/0`), both as the form sent them. `fields` is a map of the picker's text fields for this source, as the form sent them (string keys); only `"booking_site"` is read, blank values are left out, and the source takes each as an option of its name (eg. `booking_site:`). Limitation: the fields are a fixed list here, so another source's field needs a change to it. Returns `{:ok, job}`, or an error when nothing importable was picked.
   """
-  def queue_import(user, %{dir: dir, items: items, source: source} = staged, keys, ticked \\ []) do
+  def queue_import(
+        user,
+        %{dir: dir, items: items, source: source} = staged,
+        keys,
+        ticked \\ [],
+        fields \\ %{}
+      ) do
     keys = List.wrap(keys)
     importable = for %{importable?: true, key: key} <- items, do: key
 
@@ -197,10 +611,25 @@ defmodule Bonfire.Common.Import do
           "identifier" => to_string(source_key(source)),
           "dir" => dir,
           "keys" => Enum.map(keys, &to_string/1),
-          "options" => Enum.map(List.wrap(ticked), &to_string/1)
+          "options" => Enum.map(List.wrap(ticked), &to_string/1),
+          "fields" => Map.new(field_opts(fields), fn {k, v} -> {to_string(k), v} end)
         })
     end
   end
+
+  # the text fields of the picker that sources take (as `booking_site:`), as the form sent them
+  @source_fields ~w(booking_site)a
+
+  # matched against `@source_fields` as strings, so a form's keys never become atoms; blank values are left out
+  defp field_opts(fields) when is_map(fields) do
+    for key <- @source_fields,
+        value = fields[to_string(key)],
+        is_binary(value),
+        String.trim(value) != "",
+        do: {key, String.trim(value)}
+  end
+
+  defp field_opts(_), do: []
 
   defp staged_path(dir), do: Path.join(dir, "staged.term")
 
@@ -243,6 +672,8 @@ defmodule Bonfire.Common.Import do
                ) do
           user_id = Enums.id(scope)
 
+          keep_importing(scope, staged, keys, opts)
+
           # in the order the source gives them
           queued =
             Enum.reduce(List.wrap(materialized[:jobs]), %{}, fn job, acc ->
@@ -273,6 +704,36 @@ defmodule Bonfire.Common.Import do
         error(not_offered, l("This archive doesn't hold that"))
     end
   end
+
+  # an import staged from a link, with "keep importing" ticked, is saved as the person's subscription to the link (see `Bonfire.Social.Import.Subscriptions`); what was picked is kept, so each fetch can import it again
+  defp keep_importing(scope, %{link: link, source: source} = staged, keys, opts)
+       when is_binary(link) do
+    if opts[:keep_importing] == true do
+      chosen = opts |> Keyword.drop([:only, :keep_importing, :current_user]) |> Map.new()
+
+      case Utils.maybe_apply(Bonfire.Social.Import.Subscriptions, :subscribe, [
+             scope,
+             %{
+               # a link several sources were found for is kept as the pasted one, each source keeping the link it staged
+               link: staged[:detected][:link] || link,
+               source_link: link,
+               source: source_key(source),
+               keys: keys,
+               options: chosen,
+               refresh_minutes: staged[:refresh_minutes],
+               name: staged[:name],
+               stage_options: staged[:stage_options],
+               etag: staged[:etag],
+               last_modified: staged[:last_modified]
+             }
+           ]) do
+        {:ok, _} -> :ok
+        other -> error(other, "Could not keep importing from this link")
+      end
+    end
+  end
+
+  defp keep_importing(_scope, _staged, _keys, _opts), do: nil
 
   @doc false
   def enqueue_archive_cleanup(dir) do
@@ -499,7 +960,8 @@ defmodule Bonfire.Common.Import do
       case import_staged(
              user,
              staged,
-             [only: keys] ++ option_flags(items, keys, args["options"], user)
+             [only: keys] ++
+               option_flags(items, keys, args["options"], user) ++ field_opts(args["fields"])
            ) do
         {:ok, _report} -> :ok
         other -> other

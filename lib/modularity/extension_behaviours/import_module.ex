@@ -34,13 +34,14 @@ defmodule Bonfire.Common.ImportModule do
         }
 
   @typedoc """
-  What `stage/1` returns, held by the caller (eg. in a LiveView's assigns) until the import, and saved in its `dir` when the import is queued so the job preparing it can read it back. `summary` says what importing will do before it's started (eg. what's left out, what's already imported), as `%{key:, reason:}` lines.
+  What `stage/1` returns (and `stage_link/2`, as one staged from a link), held by the caller (eg. in a LiveView's assigns) until the import, and saved in its `dir` when the import is queued so the job preparing it can read it back. `summary` says what importing will do before it's started (eg. what's left out, what's already imported), as `%{key:, reason:}` lines. `name` is what it was staged from, when the source can say (eg. a calendar's title, a page's title, an organiser's name): a kept link is listed under it, and a source with none leaves the key out.
   """
   @type staged :: %{
           required(:source) => module(),
           required(:dir) => String.t(),
           required(:items) => [item()],
           optional(:summary) => [%{key: any(), reason: String.t()}],
+          optional(:name) => String.t(),
           optional(atom()) => any()
         }
 
@@ -91,7 +92,36 @@ defmodule Bonfire.Common.ImportModule do
   @callback perform_import(op :: String.t(), identifier :: any(), opts :: Keyword.t()) ::
               :ok | {:ok, any()} | {:error, any()}
 
-  @optional_callbacks import_source: 0,
+  @doc """
+  Source role, optional: after a kept link is fetched again (`Bonfire.Social.Import.Subscriptions.sync/1`), hides what the link no longer lists and shows again what it lists again. `staged` is the fresh staging of the link, `opts` has `current_user:` (the subscription's owner). Returns `{:ok, hidden_count}`.
+
+  Limitation: a source without it hides nothing; its new items are still imported. To change what is already imported, a source reads `sync: true` in the `opts` of `materialize/3` and queues its own jobs for them.
+  """
+  @callback sync_gone(subscription :: any(), staged(), opts :: Keyword.t()) ::
+              {:ok, non_neg_integer()} | {:error, any()}
+
+  @doc """
+  Source role, optional: stages from what a person typed in the link field, for a source whose data isn't one file at one URL (eg. a venue's API, asked twice and with a client name the link only holds in its path). Without it, `Bonfire.Common.Import.stage_archive/3` fetches the link as a file and gives it to `stage/1`.
+
+  `opts` are the extra fields the link form gave for this source (eg. `booking_site:`), kept with a kept link so a sync stages again with them. Returns the staged import as `stage/1` does, plus `link` (the normalised link a sync fetches again with this callback). Limitation: it has no `ETag`/`Last-Modified`, a sync always stages again.
+  """
+  @callback stage_link(link :: String.t(), opts :: Keyword.t()) ::
+              {:ok, staged()} | {:error, any()}
+
+  @doc """
+  Source role, optional: says whether this source can read a link someone pasted (see `Bonfire.Common.Import.detect_link/2`). Returns nil when it can't, `{score, link_to_stage}` when it can (score: an integer, higher is better, as the best match is offered first), or a list of those when the link offers several (eg. a page embedding several calendars). `link_to_stage` is the link to give `Bonfire.Common.Import.stage_archive/3` for this source: the pasted link itself, or another one found in it (eg. the feed a page links).
+
+  `link` is the pasted link, as it is fetched (eg. `webcal://` as `https://`). `unfurled` is what unfurl read from it, a map holding, as far as the link gave them: `content_type` (without parameters, lowercased), `json_ld`, `feeds` (`%{type:, href:, title:}` of the page's `<link rel="alternate">`), `embeds` (its `<iframe src>`), `links` (its `<a href>`, absolute), `rel_me`, `oembed`, `other` (its meta tags, with a `"title"`), plus `url`, `body_path` (the downloaded file) and `headers` (the response's).
+
+  Limitations: the link is fetched once for all sources, so a source decides from `link` and `unfurled` only, and fetches anything else when it stages. A source without this callback is never offered for a pasted link, only through the type dropdown.
+  """
+  @callback detect_link(link :: String.t(), unfurled :: map()) ::
+              nil | {integer(), String.t()} | [{integer(), String.t()}]
+
+  @optional_callbacks detect_link: 2,
+                      stage_link: 2,
+                      sync_gone: 3,
+                      import_source: 0,
                       import_source_label: 0,
                       stage: 1,
                       materialize: 3,

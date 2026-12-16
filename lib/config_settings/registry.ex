@@ -1013,7 +1013,9 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp localised_and_sorted(rows_with_access) do
     rows_with_access
     |> Enum.map(fn {keys, declaration, access} -> {keys, localise(declaration), access} end)
-    |> Enum.sort_by(fn {_keys, declaration, _access} -> order_key(declaration[:order], declaration[:name]) end)
+    |> Enum.sort_by(fn {_keys, declaration, _access} ->
+      order_key(declaration[:order], declaration[:name])
+    end)
   end
 
   # a declaration's own `default:` wins over the read site's; either way a default the registry couldn't work out is kept as its code (eg. `@default_max_visual_depth`), which no row can show, so only a value of the declared type is kept
