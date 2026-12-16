@@ -1,6 +1,6 @@
 defmodule Bonfire.Common.SettingsGetLogTest do
   @moduledoc """
-  `Settings.get` runs many times on every page, and an instance running at `info` level formats what it logs on each call. So what a read logs must not grow with what the user has stored. It used to print the user's whole settings struct on every read, which made each read slower the longer the user's stored settings were (see plans/keyword-filters.md, "Settings.get profile").
+  `Settings.get` runs many times on every page, and an instance running at `info` level formats what it logs on each call. So what a read logs must not grow with what the user has stored. It used to print the user's whole settings struct on every read, which made each read slower the longer the user's stored settings were.
   """
   use ExUnit.Case, async: false
 

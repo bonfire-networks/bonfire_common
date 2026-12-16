@@ -646,7 +646,7 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
              |> Enum.map(fn {_keys, declaration, _access} -> declaration[:name] end)
   end
 
-  # A6, `team-docs/plans/settings-bugs-a3-a6.md`: a row shows the default used while nothing is set, but only one it can show
+  # a row shows the default used while nothing is set, but only one it can show
   test "in_category gives each row a default of its declared type, the declaration's own first, and none for code" do
     declared =
       &[category: :default_probe, name: &1, scopes: [:user], type: {:enum, [:calm, :loud]}]
@@ -667,6 +667,68 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
              |> Enum.map(fn {_keys, declaration, _access} ->
                {declaration[:name], declaration[:default]}
              end)
+  end
+
+  def shown_probe?(context), do: context[:shown_probe] == true
+
+  test "in_category leaves out a row whose `if:` doesn't hold for the viewer, at every scope" do
+    entries =
+      for {key, condition} <- [always: nil, some: {__MODULE__, :shown_probe?}] do
+        {[:my_app, key],
+         %{
+           declared: [
+             category: :if_probe,
+             name: to_string(key),
+             scopes: [:user, :instance],
+             type: :boolean,
+             if: condition
+           ]
+         }}
+      end
+
+    names = fn scope, shown? ->
+      ConfigSettingsRegistry.in_category(:if_probe, scope,
+        entries: entries,
+        skip_boundary_check: true,
+        context: %{shown_probe: shown?}
+      )
+      |> Enum.map(fn {_keys, declaration, _access} -> declaration[:name] end)
+    end
+
+    for scope <- [:user, :instance] do
+      assert names.(scope, true) == ["always", "some"]
+      assert names.(scope, false) == ["always"]
+    end
+  end
+
+  # an `if:` often asks another extension, which a flavour may not have
+  def broken_probe?(_context), do: apply(Bonfire.Common.NoSuchModule, :shown?, [])
+
+  test "in_category hides a row whose `if:` crashes, and keeps the others" do
+    entries =
+      for {key, condition} <- [always: nil, broken: {__MODULE__, :broken_probe?}] do
+        {[:my_app, key],
+         %{
+           declared: [
+             category: :if_probe,
+             name: to_string(key),
+             scopes: [:user, :instance],
+             type: :boolean,
+             if: condition
+           ]
+         }}
+      end
+
+    for scope <- [:user, :instance] do
+      assert [{_keys, declaration, _access}] =
+               ConfigSettingsRegistry.in_category(:if_probe, scope,
+                 entries: entries,
+                 skip_boundary_check: true,
+                 context: %{}
+               )
+
+      assert declaration[:name] == "always"
+    end
   end
 
   test "in_category at instance scope marks each row with what the viewer may do, and leaves out what they may not read" do
@@ -1262,7 +1324,7 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
     end
 
     test "written as a module attribute in the module body is a compile error, not a lost declaration" do
-      # in the body the attribute isn't set yet when the declaration is expanded (decision on unit 1 of `team-docs/plans/settings-bug-batch-3.md`)
+      # in the body the attribute isn't set yet when the declaration is expanded
       for keys <- ["@probe_body_keys", "@probe_body_keys ++ [:more]"] do
         assert_raise CompileError, ~r/key/, fn ->
           Code.compile_string("""

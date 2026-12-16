@@ -5,7 +5,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
   Keys are normalised with `Bonfire.Common.Config.keys_tree/1` (otp_app first), as reads and writes resolve them, so `[:ui, :theme, :accent]` and `[:bonfire, :ui, :theme, :accent]` are one entry. A key is a setting (rather than config) when it is declared or read with `Settings.get`, whichever macro reads it elsewhere.
 
-  Built at boot (a child in `Bonfire.Application`), or on first use when it isn't (mix tasks, a failed boot build, see `cached_data/0`), and kept in a `:persistent_term`. Declaration strings (`l("...")`) are kept untranslated, and translated when read (`declared/0`, `locate/1`, `categories/0`, `format_registry/0`), so they come back in the reader's language rather than in that of whoever built the registry.
+  Built at boot (a child in `Bonfire.Application`), or on first use when it isn't (mix tasks, a failed boot build, see `cached_data/0`), and kept in a `:persistent_term`. Declaration strings (`l("...")`) are kept untranslated, and translated when read (`declared/0`, `locate/1`, `category/1`, `format_registry/0`), so they come back in the reader's language rather than in that of whoever built the registry.
   """
   use GenServer, restart: :transient
   use Untangle
@@ -71,7 +71,12 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       category_tree: category_tree,
       search_docs: search_docs_from(entries, categories, category_tree),
       category_access: category_access_from(entries, category_tree),
-      instance_tab_access: instance_tab_access_from(tab_entries),
+      # a link page opens a hand-written tab, so its `access:` counts as a tab's
+      instance_tab_access:
+        Map.merge(
+          link_page_access_from(categories),
+          instance_tab_access_from(tab_entries)
+        ),
       warnings: warnings_from(entries, category_entries, category_tree)
     }
   end
@@ -145,6 +150,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
           keywords: declared[:keywords],
           key_text: keys |> Enum.map_join(" ", &to_string/1) |> String.downcase(),
           verbs: declared |> access_verbs() |> Enum.uniq(),
+          if: declared[:if],
           scopes: declared[:scopes]
         }
       end
@@ -174,7 +180,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     }
   end
 
-  # An alternative is kept whole, since a list of verbs (all needed) can't join a flat `{:any, verbs}`. `read:` holds the `edit:` verbs: a role that may change a key may see it. Kept apart from `category_docs/3`, which merges the two for search (decided 5 December 2026).
+  # An alternative is kept whole, since a list of verbs (all needed) can't join a flat `{:any, verbs}`. `read:` holds the `edit:` verbs: a role that may change a key may see it. Kept apart from `category_docs/3`, which merges the two for search.
   defp category_access_from(entries, category_tree) do
     for {keys, %{declared: [_ | _] = declared}} <- entries,
         is_list(keys),
@@ -257,6 +263,14 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
       end
     end)
     |> Map.new()
+  end
+
+  defp link_page_access_from(categories) do
+    for {slug, declaration} <- categories,
+        opt(declaration, :link) != nil,
+        access = opt(declaration, :access),
+        into: %{},
+        do: {slug, access}
   end
 
   # kept as declared: `Bonfire.UI.Me.InstanceSettings` turns it into alternatives
@@ -669,16 +683,43 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   @doc "The warnings that make `mix bonfire.settings.gaps --strict` fail: every kind but `:default_drift`, ie. a declaration that is duplicated, conflicts with a `declare: false` opt-out, or can't be enforced."
   def strict_warnings, do: Enum.filter(warnings(), &(&1.kind in @strict_warnings))
 
-  @doc "The declared settings categories, by name, translated."
-  def categories do
-    cached_data()
-    |> Map.get(:categories, %{})
-    |> Map.new(fn {slug, declaration} -> {slug, localise(declaration)} end)
-  end
+  @doc "The declared settings categories by name, untranslated (`category/1` translates one)."
+  def declared_categories, do: Map.get(cached_data(), :categories, %{})
 
   @doc "A category's declaration, translated: the declared one, or for a category only named by declarations, a `name:` made from it."
   def category(slug) when is_atom(slug) do
-    Map.get(categories(), slug) || [name: default_category_name(slug)]
+    localise(declared_categories()[slug]) || [name: default_category_name(slug)]
+  end
+
+  @doc "Whether a category links to a hand-written tab (`link:`) instead of having a generated page."
+  def link_page?(slug) when is_atom(slug),
+    do: opt(declared_categories()[slug], :link) != nil
+
+  @doc """
+  The page a category shows on: itself if it is a root, right under a root, or declared `page: true`, else the nearest such category above it. `nil` with no way up to a root.
+
+      iex> tree = %{look: %{path: [:look]}, identity: %{path: [:look, :identity]}, identity_name: %{path: [:look, :identity, :identity_name]}}
+      iex> Bonfire.Common.ConfigSettingsRegistry.page_of(:identity_name, tree, %{})
+      :identity
+      iex> Bonfire.Common.ConfigSettingsRegistry.page_of(:identity, tree, %{})
+      :identity
+      iex> Bonfire.Common.ConfigSettingsRegistry.page_of(:identity_name, tree, %{identity_name: [page: true]})
+      :identity_name
+  """
+  def page_of(slug, tree \\ category_tree(), categories \\ declared_categories())
+
+  def page_of(slug, tree, categories) when is_atom(slug) do
+    case tree[slug][:path] do
+      [_ | _] = path ->
+        path
+        |> Enum.with_index()
+        |> Enum.filter(fn {slug, depth} -> depth <= 1 or opt(categories[slug], :page) == true end)
+        |> List.last()
+        |> elem(0)
+
+      _ ->
+        nil
+    end
   end
 
   @doc "The categories as a tree, by slug: each a map with its `parent:`, its `path:` (the slugs from the root down to itself, or `nil` when it has no way up to a root) and its `children:`. Built with the registry."
@@ -706,7 +747,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   def instance_tabs, do: cached_data() |> Map.get(:instance_tab_access, %{}) |> Map.keys()
 
   @doc """
-  Translates a declaration's display strings (`name:`, `description:`, `keywords:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
+  Translates a declaration's display strings (`name:`, `description:`, `keywords:`, a `badge:`'s `label:`, and the texts of `labels:`), kept untranslated in the registry, with `Bonfire.Common.Localise.Gettext.Helpers.localise_tree/3` and the gettext domain of the module that declared them (`declared_in:`).
   """
   def localise(declaration) when is_list(declaration) do
     if Keyword.keyword?(declaration),
@@ -744,7 +785,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
-  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration, access}`, the declaration translated and holding the read site's default as `default:` (`nil` when read sites disagree or give none), sorted by `name:` (the code-fallback order, until a stored order exists). Keys with a `:*` segment are left out: they have no single value to show.
+  The declared settings of a category that may be stored at `scope` (`:user`, `:account` or `:instance`, as `Bonfire.Common.Settings.scope_allowed?/2` decides), for a settings page to render: `{keys, declaration, access}`, the declaration translated and holding the read site's default as `default:` (`nil` when read sites disagree or give none), sorted by `order:`, then `name:` (see `order_key/2`). Keys with a `:*` segment are left out: they have no single value to show.
 
   `access` is what the viewer may do with the row: `:edit`, or `:read` to show it without a control. At `:instance` scope a row is `:edit` when the viewer holds one of its key's `access:` `edit:` verbs (`:configure` when it names none), `:read` when they hold its `read:` verb, and left out otherwise; at the other scopes every row is `:edit`, since `access:` applies at instance scope only. Options, as for `search/3`:
 
@@ -760,7 +801,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   end
 
   @doc """
-  A settings page: the category's own rows and, under it, the categories below it as sections, nested as deep as the tree goes. Each is `%{slug, name, description, rows, sections}`, `rows` as `in_category/3` gives them (access included), `name` and `description` translated, in the order of the tree.
+  A settings page: the category's own rows and, under it, the categories below it as sections, nested as deep as the tree goes. Each is `%{slug, name, description, rows, sections}`, `rows` as `in_category/3` gives them (access included), `name` and `description` translated. Sections are sorted as rows are (see `order_key/2`).
 
   A category declared with `page: true` has a page of its own, so its section is only `%{slug, name, description, page: true}`, to link to that page, with no rows. A section with no rows at the scope (or none the viewer may read) is left out, unless a section under it has some. Same options as `in_category/3`; `data:` is the registry's data (`prepare_data_for_cache/1`) to read the tree, categories and settings from instead of the cached one.
   """
@@ -784,7 +825,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
 
     Map.merge(category_summary(slug, data), %{
       rows: in_category(slug, scope, opts),
-      sections: sections
+      sections: sort_by_name(sections)
     })
   end
 
@@ -817,18 +858,35 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         declared -> localise(declared)
       end
 
-    %{slug: slug, name: declaration[:name], description: declaration[:description]}
+    %{
+      slug: slug,
+      name: declaration[:name],
+      description: declaration[:description],
+      order: declaration[:order],
+      link: declaration[:link],
+      icon: declaration[:icon],
+      if: declaration[:if],
+      declared_in: declaration[:declared_in]
+    }
   end
 
   @doc """
-  The categories a settings nav links to at `scope`, in three levels: a root with no keys of its own is a heading, `%{slug, name, kind: :heading, pages: [...]}` over its children; a page is `%{slug, name, kind: :page, sub_pages: [...]}` (a child of a heading, or a category under the last heading, "Other", `%{slug: :other, kind: :heading, ...}`, which holds a parentless category with keys of its own, a category whose `parent:` nobody declares and a category that only keys name); a category below a page declared with `page: true` is a sub-page link under it, `%{slug, name, kind: :sub, page: true}`. Each level is sorted by translated name. A page with no rows at the scope in its subtree is left out, and a heading with no pages left. Checks the scope only, as `category_has_rows?/3` does; the page itself leaves out the rows a viewer may not read. Same options as `in_page/3`.
+  The categories a settings nav links to at `scope`, in three levels: a root with no keys of its own is a heading, `%{slug, name, kind: :heading, pages: [...]}` over its children; a page is `%{slug, name, kind: :page, sub_pages: [...]}` (a child of a heading, or a category under the last heading, "Other", `%{slug: :other, kind: :heading, ...}`, which holds a parentless category with keys of its own, a category whose `parent:` nobody declares and a category that only keys name); a category below a page declared with `page: true` is a sub-page link under it, `%{slug, name, kind: :sub, page: true}`. Each level is sorted by `order_key/2`. A page with no rows at the scope in its subtree is left out, unless it is a link page (`link:`) whose `scopes:` hold the scope, and a heading with no pages left. Checks the scope only, as `category_has_rows?/3` does; the page itself leaves out the rows a viewer may not read. Same options as `in_page/3`.
   """
   def nav_categories(scope, opts \\ []) when is_list(opts) do
     {data, opts} = data_and_opts(opts)
 
+    # no rows to show it by, so it declares its scopes
+    linked =
+      for {slug, declaration} <- data.categories,
+          opt(declaration, :link) != nil,
+          Bonfire.Common.Settings.scope_allowed?(opt(declaration, :scopes) || [], scope),
+          do: slug
+
     own =
       rows_where(scope, opts, &(&1[:category] != nil), fn declaration, _default -> declaration end)
       |> MapSet.new(fn {_keys, declaration} -> declaration[:category] end)
+      |> MapSet.union(MapSet.new(linked))
 
     has_rows? = fn has_rows?, slug ->
       MapSet.member?(own, slug) or
@@ -891,7 +949,16 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  defp sort_by_name(items), do: Enum.sort_by(items, &to_string(&1.name))
+  defp sort_by_name(items), do: Enum.sort_by(items, &order_key(&1[:order], &1.name))
+
+  @doc """
+  Sort key of the settings nav, sections and rows: those with an `order:` first, then the others by translated name.
+
+      iex> Enum.sort_by([{nil, "b"}, {2, "z"}, {nil, "a"}, {1, "y"}], fn {o, n} -> Bonfire.Common.ConfigSettingsRegistry.order_key(o, n) end)
+      [{1, "y"}, {2, "z"}, {nil, "a"}, {nil, "b"}]
+  """
+  def order_key(order, name) when is_number(order), do: {0, order, to_string(name)}
+  def order_key(_order, name), do: {1, 0, to_string(name)}
 
   @doc """
   The declared settings of an extension (the app whose modules declare them) that may be stored at `scope`, for its settings page: the rows of `in_category/3` for every key the app declares, with a category or without one. Same options, and the same `{keys, declaration, access}` rows.
@@ -946,10 +1013,10 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp localised_and_sorted(rows_with_access) do
     rows_with_access
     |> Enum.map(fn {keys, declaration, access} -> {keys, localise(declaration), access} end)
-    |> Enum.sort_by(fn {_keys, declaration, _access} -> to_string(declaration[:name]) end)
+    |> Enum.sort_by(fn {_keys, declaration, _access} -> order_key(declaration[:order], declaration[:name]) end)
   end
 
-  # a declaration's own `default:` wins over the read site's; either way a default the registry couldn't work out is kept as its code (eg. `@default_max_visual_depth`), which no row can show, so only a value of the declared type is kept (decided 8 December 2026)
+  # a declaration's own `default:` wins over the read site's; either way a default the registry couldn't work out is kept as its code (eg. `@default_max_visual_depth`), which no row can show, so only a value of the declared type is kept
   # a key read with `default_from_env:` shows what the layers below the instance's setting hold (the variable's value, which `LoadInstanceConfig` puts in Config at boot, unless the config files set the key), rather than the code's default, as that is what a read gives while nothing is stored
   defp row_default(keys, entry) do
     with [otp_app | path] when path != [] <- keys,
@@ -974,7 +1041,42 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  defp with_row_access(rows, :instance, opts) do
+  # `if:` comes first: a row that doesn't apply is hidden even from those who may edit it
+  defp with_row_access(rows, scope, opts) do
+    context = viewer_context(opts)
+
+    rows
+    |> Enum.filter(fn {_keys, declaration} -> shown_to?(declaration[:if], context) end)
+    |> with_verbs_access(scope, opts)
+  end
+
+  defp viewer_context(opts) do
+    case opts[:socket] do
+      %{assigns: %{__context__: context}} -> context
+      _ -> opts[:context] || Map.new(Keyword.take(opts, [:current_user, :current_account]))
+    end
+  end
+
+  @doc """
+  Whether an `if: {Module, :fun}` holds for the viewer's `context`. Anything but `true` hides what it is declared on, as does a crash, a disabled module or a missing function. No `if:` always shows.
+
+      iex> Bonfire.Common.ConfigSettingsRegistry.shown_to?(nil, %{})
+      true
+      iex> Bonfire.Common.ConfigSettingsRegistry.shown_to?({Bonfire.Common.NoSuchModule, :shown?}, %{})
+      false
+  """
+  def shown_to?({module, fun}, context) when is_atom(module) and is_atom(fun) do
+    Bonfire.Common.Utils.maybe_apply(module, fun, [context], fallback_return: false) == true
+  rescue
+    # `maybe_apply` only rescues argument errors
+    e ->
+      error(e, "Could not tell whether to show a setting, so it is hidden")
+      false
+  end
+
+  def shown_to?(_none, _context), do: true
+
+  defp with_verbs_access(rows, :instance, opts) do
     if opts[:skip_boundary_check] == true do
       Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
     else
@@ -986,7 +1088,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
     end
   end
 
-  defp with_row_access(rows, _scope, _opts),
+  defp with_verbs_access(rows, _scope, _opts),
     do: Enum.map(rows, fn {keys, declaration} -> {keys, declaration, :edit} end)
 
   defp row_access({keys, declaration}, answers, granted?) do
@@ -1033,12 +1135,15 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
         []
 
       words ->
+        context = viewer_context(opts)
+
         opts[:data]
         |> search_index()
         |> Map.get(scope, [])
         |> matching(words)
         |> visible(scope, opts)
-        |> Enum.map(&Map.drop(&1, [:text, :fields, :verbs, :key_text, :path, :keywords]))
+        |> Enum.filter(&shown_to?(&1[:if], context))
+        |> Enum.map(&Map.drop(&1, [:text, :fields, :verbs, :key_text, :path, :keywords, :if]))
     end
   end
 

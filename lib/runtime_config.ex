@@ -349,7 +349,7 @@ defmodule Bonfire.Common.RuntimeConfig do
       ]
 
     # Instance performance tuning (calm-empowerment over the Postgres layer; see
-    # `Bonfire.Common.Settings.Calm.InstanceTuning` + plans/postgres-ops-tuning.md › C2).
+    # `Bonfire.Common.Settings.Calm.InstanceTuning`).
     # Presets/toggles are TRANSFORMS over the boot baseline (a pg_settings snapshot) — boot config
     # stays the single source of truth; values are typed + clamped, applied via whitelisted
     # ALTER SYSTEM + pg_reload_conf. NOTE bounds/tiers are in each GUC's base unit (work_mem: kB).

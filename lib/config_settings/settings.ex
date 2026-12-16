@@ -102,7 +102,7 @@ defmodule Bonfire.Common.Settings do
         [:ui, :theme, :accent], nil, context
       )
 
-  One read site per key declares it; the other reads stay `get/3`. The declaration is metadata (`name:`, `description:`, `category:`, `keywords:`, `placeholder:` for a text, `upload:` for an image, see `Bonfire.UI.Common.DeclaredSettingLive.upload/1`) plus two rules that `set/2`, `put/3` and `put_raw/3` apply to every write of the key:
+  One read site per key declares it; the other reads stay `get/3`. The declaration is metadata (`name:`, `description:`, `category:`, `keywords:`, `placeholder:` for a text, `upload:` for an image, see `Bonfire.UI.Common.DeclaredSettingLive.upload/1`, `order:` for its place among its category's rows, `badge: [value: v, label: l("text")]` for a badge shown while the value is `v` (not a tuple, whose `l/1` the registry can't read), `if: {Module, :fun}`, called with the viewer's context, to hide the row from its page and search: it does not refuse a write) plus two rules that `set/2`, `put/3` and `put_raw/3` apply to every write of the key:
 
     * `type:` - the value type, which a write is cast to and checked against (see `Bonfire.Common.Settings.ValueType`), with `min:` and `max:` where the type takes them. A literal type that isn't one is a compile error. Not to be confused with the read option `type: :secret`, which stays an option of the read.
     * `scopes:` - the scopes the key may be stored at (eg. `[:instance]`, or `[:user, :instance]` for a member setting whose instance value is the default); a write at another scope is refused. `:user` also allows the account scope.
@@ -131,6 +131,10 @@ defmodule Bonfire.Common.Settings do
 
   @doc """
   Declares a settings category, the placement that declarations name with `category:`: `declare_settings_category(:identity, name: l("Identity"), description: l("..."))`. Call it in the module body. `parent:` names the category it sits under (`declare_settings_category(:thread_sorting, name: l("Sorting"), parent: :discussions)`), which makes the categories a tree (`Bonfire.Common.ConfigSettingsRegistry.category_tree/0`); a category with no `parent:` is a root. A category that declarations name but nobody declares gets a label made from its name (see `Bonfire.Common.ConfigSettingsRegistry.category/1`).
+
+  `order:` places it among its siblings (lower first, then those without one, by name). Below a page, a category is a headed section of that page unless it is `page: true`. `icon:` is drawn for a root only.
+
+  A hand-written tab joins the nav as a link page, declared in the module that renders it: `declare_settings_category(:you_profile, name: l("Profile"), parent: :you, link: "/settings/user/profile", scopes: [:user], order: 1)`. Its slug must differ from the tab's, so that the tab's route still wins. `scopes:` is needed, as it has no keys to show it by; `access:` is as in `declare_instance_tab/2`, and `if:` as for a key.
   """
   defmacro declare_settings_category(slug, declaration) do
     Bonfire.Common.ConfigSettingsRegistration.register_declaration_only(
@@ -912,7 +916,7 @@ defmodule Bonfire.Common.Settings do
       result = do_set_with_hooks(encrypted, opts)
 
       with {:ok, _} <- result,
-           # the scope the write was stored at, as the checks on declared keys resolve it (decision 4 of `team-docs/plans/settings-bug-batch-3.md`)
+           # the scope the write was stored at, as the checks on declared keys resolve it
            :instance <- scope_kind(attrs, opts) do
         Bonfire.Common.SettingsHookModule.apply_set_hooks(attrs)
       end
@@ -970,7 +974,7 @@ defmodule Bonfire.Common.Settings do
     end
   end
 
-  # `set/2` and `put/3` turn the keys of the client's input into atoms (those that exist) and its values into booleans, integers and atoms. The value of a declared key is kept as it came instead, since its declared type casts it (`check_declared/2`): "007" stays a text where the type says so, and an enum value stays as declared.
+  # `set/2` and `put/3` turn the keys of the client's input into atoms (those that exist) and its values into booleans, integers and atoms. The value of a key declared with a `type:` is kept as it came, since that type casts it (`check_declared/2`): "007" stays a text where the type says so. Without a type (eg. a `component:` row) nothing else would cast it, and its readers would get "false" for `false`.
   defp input_to_atoms_keeping_declared(data) do
     atom_opts = [
       discard_unknown_keys: true,
@@ -987,12 +991,9 @@ defmodule Bonfire.Common.Settings do
         input_to_atoms(data, Keyword.merge(atom_opts, values: false, values_to_integers: false))
 
       {:ok, kept, _} =
-        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn _,
-                                                                                _,
-                                                                                path,
-                                                                                _,
-                                                                                acc ->
-          {:ok, raw_at(raw, path), acc}
+        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn
+          declaration, value, path, _keys, acc ->
+            {:ok, if(declaration[:type], do: raw_at(raw, path), else: value), acc}
         end)
 
       kept
@@ -1444,7 +1445,7 @@ defmodule Bonfire.Common.Settings do
         _ -> nil
       end
 
-    # asked with the user too, so the instance permission list counts and not only the admin flag (decision B of `team-docs/plans/instance-configure-check.md`)
+    # asked with the user too, so the instance permission list counts and not only the admin flag
     instance_granted?(account, current_user(context), :configure)
   end
 

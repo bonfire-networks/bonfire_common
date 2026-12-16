@@ -173,7 +173,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
   def register_declaration_only(type, keys, declaration, caller) do
     if type != :category, do: ensure_valid_declaration!(declaration, caller)
 
-    # a category or tab slug is not a setting's key: no write is checked by it (decision 1 of `team-docs/plans/settings-bug-batch-3.md`)
+    # a category or tab slug is not a setting's key: no write is checked by it
     keys = if type in [:category, :instance_tab], do: keys, else: declared_key!(keys, caller)
 
     register_or_quote(
@@ -182,7 +182,7 @@ defmodule Bonfire.Common.ConfigSettingsRegistration do
     )
   end
 
-  # A declaration's key is expanded as a read's is (`register_key/6`), but one that isn't literal is a compile error instead of being left out: a lost declaration would leave the key's writes unchecked. That includes a module attribute in the module body, which isn't set yet when the declaration is expanded (decision on unit 1 of `team-docs/plans/settings-bug-batch-3.md`).
+  # A declaration's key is expanded as a read's is (`register_key/6`), but one that isn't literal is a compile error: a lost declaration would leave the key's writes unchecked. That includes a module attribute in the module body, not set yet at that point.
   defp declared_key!(keys, caller) do
     keys = expand_key(keys, caller)
 

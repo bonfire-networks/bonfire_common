@@ -16,6 +16,7 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
   @widget [:bonfire_common, :declared_write_probe, :include, :*]
   @mediated [:bonfire_common, :declared_write_probe, :report_reasons]
   @undeclared [:bonfire_common, :declared_write_probe, :not_declared]
+  @untyped [:bonfire_common, :declared_write_probe, :own_editor]
   # as the app's own settings are written: no app first, so `Config.keys_tree/1` puts it in front
   @app_secret [:declared_write_probe_ui, :api_key]
   @secret_value "sk_live_the_value_that_must_not_be_stored"
@@ -31,6 +32,7 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
           type: {:enum, ~w(minimal logo_left masthead)}
         ],
         @title => [name: "Guest title", type: :string],
+        @untyped => [name: "Own editor", scopes: [:instance]],
         @links => [name: "Links", type: {:list, :link}, max: 2],
         @mediated => [
           name: "Report reasons",
@@ -83,6 +85,23 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
   test "a string keeps the text a form sent, where undeclared values would be converted" do
     assert {:ok, _} = put_instance(@title, "007")
     assert stored(@title) == "007"
+  end
+
+  # the federation mode's form sends "false" and "allowlist_only", and its readers compare `false` and `:allowlist_only`
+  test "a key declared without a type gets its value converted, as an undeclared one does" do
+    for {sent, read} <- [{"false", false}, {"true", true}, {"minimal", :minimal}] do
+      assert {:ok, _} = put_instance(@untyped, sent)
+      assert stored(@untyped) == read
+
+      assert {:ok, _} =
+               Settings.set(
+                 %{"bonfire_common" => %{"declared_write_probe" => %{"own_editor" => sent}}},
+                 scope: :instance,
+                 skip_boundary_check: true
+               )
+
+      assert stored(@untyped) == read
+    end
   end
 
   test "an invalid value refuses the whole write, naming the key, and stores nothing" do

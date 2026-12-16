@@ -1,6 +1,6 @@
 defmodule Bonfire.Common.SettingsGetProfileTest do
   @moduledoc """
-  Why does a `Settings.get` for a key that has nothing to do with a user's stored keywords get slower as that list grows (about 320 µs with 0 keywords and 590 µs with 200, in plans/keyword-filters.md)?
+  Why does a `Settings.get` for a key that has nothing to do with a user's stored keywords get slower as that list grows (about 320 µs with 0 keywords and 590 µs with 200)?
 
   This reads the same unset key for a user with 0 and with 200 stored keywords, times it at the test log level and with logging off, then profiles one case with `:eprof` to show where the time goes. The users are built by hand, as in `settings_cascade_test.exs`, so no database is involved.
 
