@@ -55,9 +55,11 @@ defmodule Bonfire.Common.Repo.Preload do
 
   ## Options
 
-    * `:prune` - when the preload list is a deliberate superset across possible schemas, pass `prune: true` to fit it to the actual schema(s) upfront via reflection (invalid entries are dropped quietly instead of raising)
+    * `:prune` - when the preload list is a deliberate superset across possible schemas, pass `prune: true` to fit it to the actual schema(s) upfront via reflection (entries that are undefined, or point at a schema whose table is missing, are dropped quietly instead of raising)
     * `:skip_err` - only warn (instead of `err`, which raises in test env) when a batch preload
-      raises and gets recovered
+      raises and gets recovered, or when the upfront walk drops an undefined entry without `prune: true`
+
+  Assocs to a schema whose table is missing (see `Bonfire.Common.Repo.MissingTables`) are always dropped. The preload tree is walked upfront only when `prune: true` is given or some table is missing; otherwise the batch is tried as it is, and recovered if it fails. Without `prune: true`, an undefined entry found by the upfront walk is reported as a bug at the call site. Limitation: found by reflection, so entries that can't be resolved to a schema (queries, functions, through-assocs) are kept.
     * `:follow_pointers` - set false to avoid following pointers
     * `:with_cache` - cache preload results (only with `follow_pointers: false`)
 
@@ -213,11 +215,19 @@ defmodule Bonfire.Common.Repo.Preload do
     # batch-preloading it would raise anyway (Ecto requires a homogeneous list).
     heterogeneous? = heterogeneous?(objects)
     prune? = opts[:prune]
+    missing = Bonfire.Common.Repo.MissingTables.missing_schemas()
+    check = preload_check(missing, if(!prune?, do: opts))
+
+    # the tree is walked upfront only when it is walked anyway: with `prune: true` (per schema, below) or when some schema is missing its table
+    preloads =
+      if prune?,
+        do: preloads,
+        else: without_missing_table_schemas(objects, preloads, missing, check)
 
     # explicit `try` (not a function-level rescue) so the bindings above stay visible in `rescue`
     try do
       if prune?,
-        do: preload_pruned(objects, List.wrap(preloads), opts),
+        do: preload_pruned(objects, List.wrap(preloads), opts, check),
         else: repo().preload(objects, preloads, opts)
     rescue
       e in ArgumentError ->
@@ -293,6 +303,39 @@ defmodule Bonfire.Common.Repo.Preload do
     end
   end
 
+  # Drops the entries (top-level and nested) whose assoc points at a schema `Bonfire.Common.Repo.MissingTables` found without its table, since preloading them would fail the whole call. Reads the missing set once; when it is empty (a healthy instance) the preloads are returned as they are. Limitation: found by reflection, so an entry that can't be resolved to a schema (queries, functions, through-assocs) is kept.
+  defp without_missing_table_schemas(_objects, preloads, [] = _missing, _check), do: preloads
+
+  defp without_missing_table_schemas(objects, preloads, _missing, check) do
+    case objects |> object_schemas() |> Enum.reject(&is_nil/1) do
+      [] -> preloads
+      schemas -> do_prune_preloads(schemas, List.wrap(preloads), nil, check)
+    end
+  end
+
+  # The check that decides whether an entry stays in the walk: the assoc is defined on every schema, and its related schema is not missing its table. An undefined assoc dropped when `opts` are given (a walk without `prune: true`) is a bug at the call site, so it goes to `err` (raises in test env), or `warn` with `skip_err: true`; with no `opts` it is dropped quietly.
+  defp preload_check(missing, opts) do
+    fn schemas, assoc ->
+      cond do
+        not known_assoc?(schemas, assoc) ->
+          if opts do
+            msg =
+              "maybe_preload: dropping #{inspect(assoc)}, not an association of #{inspect(schemas)} (fix the call site or pass `prune: true`)"
+
+            if opts[:skip_err], do: warn(assoc, msg), else: err(assoc, msg)
+          end
+
+          false
+
+        missing == [] ->
+          true
+
+        true ->
+          not Enum.any?(related_schemas(schemas, assoc), &(&1 in missing))
+      end
+    end
+  end
+
   defp object_schema(%schema{}), do: schema
   defp object_schema(_), do: nil
 
@@ -311,27 +354,27 @@ defmodule Bonfire.Common.Repo.Preload do
   defp heterogeneous?(_), do: false
 
   # A pointer association may already contain its resolved concrete struct (for example an Activity.object containing a User). Group by that loaded shape before pruning so each batch keeps the nested preloads valid for its concrete schema instead of reflecting only on Pointer.
-  defp preload_pruned([], _preloads, _opts), do: []
+  defp preload_pruned([], _preloads, _opts, _check), do: []
 
-  defp preload_pruned(objects, preloads, opts) when is_list(objects) do
+  defp preload_pruned(objects, preloads, opts, check) when is_list(objects) do
     Enums.map_grouped(
       objects,
       &preload_shape(&1, preloads),
-      &preload_pruned_batch(&1, preloads, opts)
+      &preload_pruned_batch(&1, preloads, opts, check)
     )
   end
 
-  defp preload_pruned(object, preloads, opts),
-    do: List.first(preload_pruned_batch([object], preloads, opts))
+  defp preload_pruned(object, preloads, opts, check),
+    do: List.first(preload_pruned_batch([object], preloads, opts, check))
 
-  defp preload_pruned_batch([%_{} = example | _] = objects, preloads, opts) do
-    case prune_preloads_for_object(example, preloads) do
+  defp preload_pruned_batch([%_{} = example | _] = objects, preloads, opts, check) do
+    case prune_preloads_for_object(example, preloads, check) do
       [] -> objects
       pruned -> repo().preload(objects, pruned, opts)
     end
   end
 
-  defp preload_pruned_batch(objects, _preloads, _opts), do: objects
+  defp preload_pruned_batch(objects, _preloads, _opts, _check), do: objects
 
   defp preload_shape(%schema{} = object, entries) do
     {preload_shape_schema(object, schema),
@@ -365,42 +408,48 @@ defmodule Bonfire.Common.Repo.Preload do
   # Keeps the entries whose assoc every schema in the (possibly heterogeneous) list defines,
   # recursing into nested preloads via each assoc's related schema.
   defp prune_preloads(schemas, entries) do
-    do_prune_preloads(schemas, entries, nil)
+    do_prune_preloads(schemas, entries, nil, preload_check([], nil))
   end
 
-  defp prune_preloads_for_object(%schema{} = object, entries) do
-    do_prune_preloads([schema], entries, object)
+  defp prune_preloads_for_object(%schema{} = object, entries, check) do
+    do_prune_preloads([schema], entries, object, check)
   end
 
-  defp do_prune_preloads(schemas, entries, object) do
+  # The one walk over a preload tree: `check.(schemas, assoc)` says whether an entry stays.
+  defp do_prune_preloads(schemas, entries, object, check) do
     Enum.flat_map(entries, fn
       assoc when is_atom(assoc) ->
-        if known_assoc?(schemas, assoc), do: [assoc], else: []
+        if check.(schemas, assoc), do: [assoc], else: []
 
       {assoc, nested} when is_atom(assoc) and (is_list(nested) or is_atom(nested)) ->
-        loaded_related = loaded_assoc_objects(object, assoc)
+        if check.(schemas, assoc) do
+          loaded_related = loaded_assoc_objects(object, assoc)
 
-        related =
-          known_assoc?(schemas, assoc) &&
+          related =
             case loaded_assoc_schemas(loaded_related) do
               [] -> related_schemas(schemas, assoc)
               concrete_schemas -> concrete_schemas
             end
 
-        cond do
-          related == false ->
-            []
+          case related do
+            [] ->
+              # can't resolve the nested schema (e.g. a through-assoc): keep the entry as-is; if its
+              # nested part is what's invalid, the outer rescue returns the objects unchanged
+              [{assoc, nested}]
 
-          related == [] ->
-            # can't resolve the nested schema (e.g. a through-assoc): keep the entry as-is; if its
-            # nested part is what's invalid, the outer rescue returns the objects unchanged
-            [{assoc, nested}]
-
-          true ->
-            case do_prune_preloads(related, List.wrap(nested), List.first(loaded_related)) do
-              [] -> [assoc]
-              valid_nested -> [{assoc, valid_nested}]
-            end
+            _ ->
+              case do_prune_preloads(
+                     related,
+                     List.wrap(nested),
+                     List.first(loaded_related),
+                     check
+                   ) do
+                [] -> [assoc]
+                valid_nested -> [{assoc, valid_nested}]
+              end
+          end
+        else
+          []
         end
 
       other ->

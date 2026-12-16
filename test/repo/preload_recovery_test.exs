@@ -152,6 +152,58 @@ defmodule Bonfire.Common.Repo.PreloadRecoveryTest do
     end
   end
 
+  test "skips assocs to a schema whose table is missing, and still loads the others", %{
+    user: user
+  } do
+    on_exit(fn -> Bonfire.Common.Repo.MissingTables.record_missing([]) end)
+    Bonfire.Common.Repo.MissingTables.record_missing([Character])
+
+    assert match?(%Ecto.Association.NotLoaded{}, user.character)
+    assert match?(%Ecto.Association.NotLoaded{}, user.profile)
+
+    preloaded = Preload.maybe_preload(user, [:character, :profile])
+
+    assert match?(%Ecto.Association.NotLoaded{}, preloaded.character)
+    refute match?(%Ecto.Association.NotLoaded{}, preloaded.profile)
+
+    # nested: the missing schema is dropped, and its siblings stay
+    nested = Preload.maybe_preload(user, character: [:peered], profile: [])
+    assert match?(%Ecto.Association.NotLoaded{}, nested.character)
+    refute match?(%Ecto.Association.NotLoaded{}, nested.profile)
+  end
+
+  test "with a missing-table schema and an undefined assoc, the walk reports the undefined one (err, or warn with skip_err)",
+       %{user: user} do
+    on_exit(fn -> Bonfire.Common.Repo.MissingTables.record_missing([]) end)
+    Bonfire.Common.Repo.MissingTables.record_missing([Character])
+
+    assert_raise RuntimeError, ~r/no_such_assoc/, fn ->
+      Preload.maybe_preload(user, [:character, :profile, :no_such_assoc], prune: false)
+    end
+
+    preloaded =
+      Preload.maybe_preload(user, [:character, :profile, :no_such_assoc],
+        prune: false,
+        skip_err: true
+      )
+
+    assert match?(%Ecto.Association.NotLoaded{}, preloaded.character)
+    refute match?(%Ecto.Association.NotLoaded{}, preloaded.profile)
+  end
+
+  test "prune: true with a missing-table schema drops the missing and undefined entries quietly",
+       %{
+         user: user
+       } do
+    on_exit(fn -> Bonfire.Common.Repo.MissingTables.record_missing([]) end)
+    Bonfire.Common.Repo.MissingTables.record_missing([Character])
+
+    preloaded = Preload.maybe_preload(user, [:character, :profile, :no_such_assoc], prune: true)
+
+    assert match?(%Ecto.Association.NotLoaded{}, preloaded.character)
+    refute match?(%Ecto.Association.NotLoaded{}, preloaded.profile)
+  end
+
   test "recovers from an invalid DEEP nested sub-entry, keeping the valid nested ones", %{
     user: user
   } do
