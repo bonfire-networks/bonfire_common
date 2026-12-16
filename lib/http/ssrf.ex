@@ -7,12 +7,14 @@ defmodule Bonfire.Common.HTTP.SSRF do
   A `host:port` in the `:ssrf_allow_hosts` config of `:bonfire_common` (or set with `Process.put/2` in a test) skips the check for that request only, e.g. for another instance in a local multi-instance setup. Extra `ReqSSRF` options can be set in the `:ssrf` config.
   """
   @behaviour Tesla.Middleware
+  import Untangle
 
   @impl Tesla.Middleware
   def call(env, next, _opts) do
     # `ssrf_check: false` is for services the admin configured (e.g. the search index, usually on a private address), never for URLs from users or remote servers
     with false <- env.opts[:ssrf_check] == false,
          {:error, reason} <- check(env.url) do
+      warn(refusal_details(env.url, reason), "SSRF guard refused a request")
       {:error, {:ssrf, reason}}
     else
       _ -> Tesla.run(env, next)
@@ -46,6 +48,20 @@ defmodule Bonfire.Common.HTTP.SSRF do
       {:error, reason} ->
         Req.Request.halt(request, %ReqSSRF.BlockedError{url: request.url, reason: reason})
     end
+  end
+
+  # Resolves the host again (refused requests only), as `ReqSSRF.check/2` doesn't say which address it refused
+  defp refusal_details(url, reason) do
+    host = URI.parse(url).host
+
+    %{
+      host: host,
+      reason: reason,
+      addresses:
+        for family <- [:inet, :inet6] do
+          {family, host && :inet.getaddrs(to_charlist(host), family, 2000)}
+        end
+    }
   end
 
   defp allow_hosts,

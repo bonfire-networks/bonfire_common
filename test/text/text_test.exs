@@ -174,6 +174,58 @@ defmodule Bonfire.Common.Text.Test do
       result = Text.maybe_markdown_to_html(html, sanitize: true, link_rel: nil)
       assert result =~ "rel="
     end
+
+    @unsafe_html "<p onclick=\"alert(2)\">ok</p><script>alert(1)</script>"
+
+    test "a body starting with HTML is sanitized with `sanitize: true`, without running markdown" do
+      result = Text.maybe_markdown_to_html("<p>**ok**</p>" <> @unsafe_html, sanitize: true)
+
+      # the positive first, so an empty result cannot pass the refutes below
+      assert result =~ "ok"
+      assert result =~ "**ok**"
+      refute result =~ "<script"
+      refute result =~ "onclick"
+    end
+
+    test "a body starting with HTML is still sanitized with `sanitize: true` when MDEx is disabled" do
+      Process.put([:mdex, MDEx, :modularity], :disabled)
+
+      result = Text.maybe_markdown_to_html("<p>ok</p>" <> @unsafe_html, sanitize: true)
+
+      assert result =~ "ok"
+      refute result =~ "<script"
+      refute result =~ "onclick"
+    end
+
+    @page_html "<div class=\"grid gap-4 md:grid-cols-[1fr_2fr]\"><p onclick=\"x()\">hi</p><script>x()</script></div>"
+
+    test "`:page` keeps layout classes and the div, and strips script and event handlers" do
+      result = Text.maybe_sane_html(@page_html, :page)
+
+      assert result =~ ~s|<div class="grid gap-4 md:grid-cols-[1fr_2fr]">|
+      assert result =~ "<p>hi</p>"
+      refute result =~ "<script"
+      refute result =~ "onclick"
+    end
+
+    test "`:imported` still drops utility classes (the control for `:page`)" do
+      result = Text.maybe_sane_html(@page_html, :imported)
+
+      assert result =~ "<p>hi</p>"
+      refute result =~ "grid"
+      refute result =~ "<script"
+    end
+
+    test "a body starting with HTML is left as it is without `sanitize`" do
+      assert Text.maybe_markdown_to_html(@unsafe_html) == @unsafe_html
+    end
+
+    test "sanitizing a body starting with HTML keeps a hashtag link's rel" do
+      html = ~s(<a href="/hashtag/bonfire" rel="tag ugc" class="hashtag">#bonfire</a>)
+
+      assert Text.maybe_markdown_to_html(html, sanitize: true, link_rel: nil) =~
+               ~r/rel="[^"]*\btag\b/
+    end
   end
 
   # a real announcement post: a player alone in its paragraph, and a link on the line after its label (with a trailing space, as typed)
