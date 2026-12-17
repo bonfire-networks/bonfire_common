@@ -242,14 +242,15 @@ defmodule Bonfire.Common.HTTP do
     )
   end
 
-  @doc "Like `get_body/3`, cached, but returns the body or `nil` (a failed fetch is cached for a short time only, as an error tuple). `request_options:` are passed on to the request, as in `get_cached/2`."
+  @doc "Like `get_body/3`, cached, but returns the body or `nil` (a failed fetch is cached for a short time only, as an error tuple). `request_options:` are passed on to the request, as in `get_cached/2`, and `headers:` are sent with it (eg. a `user-agent`, which some APIs require). The cache key is the URL alone, so two calls for the same URL with different headers share one cached body: pass a `cache_key:` when the headers change the answer."
   def get_cached_body(url, opts \\ []) do
     {request_options, opts} = Keyword.pop(opts, :request_options, [])
+    {headers, opts} = Keyword.pop(opts, :headers, [])
 
     result =
       Cache.maybe_apply_cached(
         &get_body/3,
-        [url, [], request_options],
+        [url, headers, request_options],
         opts
         |> Keyword.put_new_lazy(:cache_key, fn ->
           "fetched_body:#{url}"
