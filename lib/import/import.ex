@@ -19,6 +19,7 @@ defmodule Bonfire.Common.Import do
   alias Bonfire.Common.Utils
   alias Bonfire.Common.Enums
   alias Bonfire.Common.ImportModule
+  alias Bonfire.Common.Import.CSVSource
 
   # which import job each of a source's lists goes to
   @list_ops %{
@@ -44,6 +45,13 @@ defmodule Bonfire.Common.Import do
     likes: {"likes_import", false},
     boosts: {"boosts_import", false}
   }
+
+  # the CSV list types an instance admin can import for the whole instance, and the ops their jobs may be
+  @instance_wide_types [:blocks, :ghosts, :silences]
+  @instance_wide_ops ["blocks_import", "ghosts_import", "silences_import"]
+
+  @doc "The import types that can be imported for the whole instance (block lists), by someone who may block for the instance."
+  def instance_wide_types, do: @instance_wide_types
 
   @doc """
   Import follows, ghosts, silences, blocks, bookmarks, circles, likes or boosts from a CSV file.
@@ -79,9 +87,16 @@ defmodule Bonfire.Common.Import do
   def stage_archive(type, path_or_link, opts \\ []) do
     case archive_source(type) do
       nil -> {:error, l("This kind of import isn't available")}
+      CSVSource -> stage_csv(csv_type(type), path_or_link, opts)
       source -> stage_source(source, path_or_link, opts)
     end
   end
+
+  # a CSV list is staged by `CSVSource` for its type, from a link fetched as any source's file is
+  defp stage_csv(type, {:url, link}, opts),
+    do: stage_fetched(&CSVSource.stage(&1, type), link, opts)
+
+  defp stage_csv(type, path, _opts), do: CSVSource.stage(path, type)
 
   @doc """
   Stages the link with the picked source (`type`, as `stage_archive/3`), and when that finds nothing, with every other source that claims it (`stage_detected/2`).
@@ -139,23 +154,26 @@ defmodule Bonfire.Common.Import do
     end
   end
 
-  defp stage_fetched(source, link, opts) do
+  # `stage` is what stages the fetched file: a source's `stage/1`, or the CSV source's for one type
+  defp stage_fetched(stage, link, opts) when is_function(stage, 1) do
     if is_binary(opts[:body_path]),
-      do: stage_downloaded(source, link, opts),
-      else: stage_download(source, link, opts)
+      do: stage_downloaded(stage, link, opts),
+      else: stage_download(stage, link, opts)
   end
 
+  defp stage_fetched(source, link, opts), do: stage_fetched(&source.stage/1, link, opts)
+
   # already downloaded by `detect_link/2`
-  defp stage_downloaded(source, link, opts) do
+  defp stage_downloaded(stage, link, opts) do
     with {:ok, url} <- link_url(link),
-         {:ok, staged} <- source.stage(opts[:body_path]),
+         {:ok, staged} <- stage.(opts[:body_path]),
          do: {:ok, from_link(staged, url, opts[:body_headers] || [])}
   end
 
-  defp stage_download(source, link, opts) do
+  defp stage_download(stage, link, opts) do
     with {:ok, path, url, headers} <- fetch_link(link, opts[:headers] || []) do
       try do
-        with {:ok, staged} <- source.stage(path), do: {:ok, from_link(staged, url, headers)}
+        with {:ok, staged} <- stage.(path), do: {:ok, from_link(staged, url, headers)}
       after
         File.rm(path)
       end
@@ -185,7 +203,13 @@ defmodule Bonfire.Common.Import do
 
   # what staged from a link adds: where it came from (`link`, as fetched) and the headers to ask again with (`etag`, `last_modified`), and on each importable item the option to keep importing from the link (see `Bonfire.Social.Import.Subscriptions`)
   defp from_link(staged, url, headers) do
-    keep = %{key: :keep_importing, label: l("Keep importing from this link"), default: false}
+    # how often by default: as often as the source says the link changes, else the picker's default
+    keep = %{
+      key: :keep_importing,
+      label: l("Regularly check and import updates"),
+      default: false,
+      interval: staged[:refresh_minutes]
+    }
 
     items =
       for item <- staged.items do
@@ -499,15 +523,35 @@ defmodule Bonfire.Common.Import do
         do: {key, module}
   end
 
-  @doc "The registered source for `type`, matched by name so a string from a form never becomes an atom. Nil when there's none."
+  @doc "The registered source for `type`, matched by name so a string from a form never becomes an atom, else `Bonfire.Common.Import.CSVSource` for a CSV list type (see `csv_type/1`). Nil when there's none."
   def archive_source(type) when is_atom(type) and not is_nil(type),
-    do: Keyword.get(archive_sources(), type)
+    do: Keyword.get(archive_sources(), type) || csv_source(type)
 
   def archive_source(type) when is_binary(type),
     do:
-      Enum.find_value(archive_sources(), fn {key, source} -> to_string(key) == type && source end)
+      Enum.find_value(archive_sources(), fn {key, source} -> to_string(key) == type && source end) ||
+        csv_source(type)
 
   def archive_source(_), do: nil
+
+  defp csv_source(type), do: if(csv_type(type), do: CSVSource)
+
+  @doc "The CSV list type that `type` names (eg. `:blocks`), as an atom or the string a form sends, matched by name so a string never becomes an atom. Nil when it names none."
+  def csv_type(type) when is_atom(type) and not is_nil(type),
+    do: if(Map.has_key?(@csv_types, type), do: type)
+
+  def csv_type(type) when is_binary(type),
+    do: Enum.find(Map.keys(@csv_types), &(to_string(&1) == type))
+
+  def csv_type(_), do: nil
+
+  @doc "The import op that the rows of a CSV list type go to (eg. `\"blocks_import\"` for `:blocks`), or nil."
+  def csv_op(type) do
+    case @csv_types[csv_type(type)] do
+      {op, _with_header} -> op
+      nil -> nil
+    end
+  end
 
   @doc "The enabled module that does `op`, among those declaring it in their `import_ops/0`. Nil when there's none."
   def op_handler(op) when is_binary(op) do
@@ -580,17 +624,21 @@ defmodule Bonfire.Common.Import do
   @doc """
   Starts importing the picked items of a staged import into `user`'s account, in the background: saves `staged` in its dir and queues one job that prepares the import (see `perform/1`), which then queues the items' jobs. So a slow source (many authors' users to make, a live fetch) never holds up the person who clicked.
 
-  `keys` are the picked items' keys, and `ticked` the values of the options ticked (see `Bonfire.Common.ImportModule.t:item/0`), both as the form sent them. `fields` is a map of the picker's text fields for this source, as the form sent them (string keys); only `"booking_site"` is read, blank values are left out, and the source takes each as an option of its name (eg. `booking_site:`). Limitation: the fields are a fixed list here, so another source's field needs a change to it. Returns `{:ok, job}`, or an error when nothing importable was picked.
+  `keys` are the picked items' keys, and `ticked` the values of the options ticked (see `Bonfire.Common.ImportModule.t:item/0`), both as the form sent them. `fields` is a map of the picker's text fields for this source, as the form sent them (string keys); only `"booking_site"` and `"interval"` (how often a kept link is checked, in minutes) are read, blank values are left out, and the source takes each as an option of its name (eg. `booking_site:`). Limitation: the fields are a fixed list here, so another source's field needs a change to it. Returns `{:ok, job}`, or an error when nothing importable was picked.
+
+  `opts`: `scope: :instance_wide` imports for the whole instance (see `import_staged/3`), checked here and again when the job runs, so a job queued by someone who may no longer block for the instance does nothing.
   """
   def queue_import(
         user,
-        %{dir: dir, items: items, source: source} = staged,
+        %{dir: dir, items: items, source: _} = staged,
         keys,
         ticked \\ [],
-        fields \\ %{}
+        fields \\ %{},
+        opts \\ []
       ) do
     keys = List.wrap(keys)
     importable = for %{importable?: true, key: key} <- items, do: key
+    instance_wide? = opts[:scope] == :instance_wide
 
     cond do
       keys == [] ->
@@ -602,23 +650,31 @@ defmodule Bonfire.Common.Import do
       not staged_dir?(dir) ->
         error(dir, "Not a staged import dir")
 
+      # checked again when the job runs (by `import_staged/3`), in case the person may no longer block for the instance
+      (checked = check_instance_wide(instance_wide?, user, keys)) != :ok ->
+        checked
+
       true ->
         File.write!(staged_path(dir), :erlang.term_to_binary(staged))
 
-        job_enqueue([queue: :import, priority: 0], %{
-          "op" => @materialize_op,
-          "user_id" => Enums.id(user),
-          "identifier" => to_string(source_key(source)),
-          "dir" => dir,
-          "keys" => Enum.map(keys, &to_string/1),
-          "options" => Enum.map(List.wrap(ticked), &to_string/1),
-          "fields" => Map.new(field_opts(fields), fn {k, v} -> {to_string(k), v} end)
-        })
+        job_enqueue(
+          [queue: :import, priority: 0],
+          %{
+            "op" => @materialize_op,
+            "user_id" => Enums.id(user),
+            "identifier" => to_string(staged_key(staged)),
+            "dir" => dir,
+            "keys" => Enum.map(keys, &to_string/1),
+            "options" => Enum.map(List.wrap(ticked), &to_string/1),
+            "fields" => Map.new(field_opts(fields), fn {k, v} -> {to_string(k), v} end)
+          }
+          |> Map.merge(if instance_wide?, do: %{"scope" => "instance_wide"}, else: %{})
+        )
     end
   end
 
   # the text fields of the picker that sources take (as `booking_site:`), as the form sent them
-  @source_fields ~w(booking_site)a
+  @source_fields ~w(booking_site interval)a
 
   # matched against `@source_fields` as strings, so a form's keys never become atoms; blank values are left out
   defp field_opts(fields) when is_map(fields) do
@@ -636,6 +692,10 @@ defmodule Bonfire.Common.Import do
   defp source_key(source) do
     if function_exported?(source, :import_source, 0), do: source.import_source()
   end
+
+  # the type a staged import names again (in its jobs and kept links): a CSV list's type, else its source's key
+  defp staged_key(%{type: type}) when is_atom(type) and not is_nil(type), do: type
+  defp staged_key(%{source: source}), do: source_key(source)
 
   @doc "The dir on our server holding a staged import's files."
   def staged_dir(%{dir: dir}), do: dir
@@ -656,21 +716,27 @@ defmodule Bonfire.Common.Import do
 
   `only:` takes keys from `staged_items/1`, and anything not offered there as importable is refused. The staged dir comes from `staged` as the server kept it, never from the form. Other `opts` (the items' options, eg. `include_boosts:`) are passed on to the source. A person's import goes through `queue_import/4`, which runs this in a job.
 
+  `scope: :instance_wide` imports for the whole instance instead: only the keys of `instance_wide_types/0` are taken, only jobs that block are queued, and only when `scope` (the user importing) may block for the instance; the jobs name no user. Its `keep_importing:` keeps the link for the instance (see `Bonfire.Social.Import.Subscriptions.subscribe/2`).
+
   Returns, for each item key, how many of its jobs were queued and how many failed to (`%{ok: n, error: n}`), what the source did itself (eg. `profile:`), what's left out (`skipped:`, the items that can't be imported then what the source left out) and anything that came in differently (`notes:`).
   """
   def import_staged(scope, %{source: source, items: items} = staged, opts) do
     keys = List.wrap(opts[:only])
     importable = for %{importable?: true, key: key} <- items, do: key
+    instance_wide? = opts[:scope] == :instance_wide
 
     case keys -- importable do
       [] when keys != [] ->
-        with {:ok, materialized} <-
+        with :ok <- check_instance_wide(instance_wide?, scope, keys),
+             {:ok, materialized} <-
                source.materialize(
                  staged,
                  keys,
-                 opts |> Keyword.delete(:only) |> Keyword.put(:current_user, scope)
-               ) do
-          user_id = Enums.id(scope)
+                 opts |> Keyword.drop([:only]) |> Keyword.put(:current_user, scope)
+               ),
+             :ok <- check_instance_wide_ops(instance_wide?, materialized) do
+          # an instance-wide job names no user, so nobody acts when it runs (see `perform/1`)
+          user_id = if instance_wide?, do: "instance_wide", else: Enums.id(scope)
 
           keep_importing(scope, staged, keys, opts)
 
@@ -705,11 +771,49 @@ defmodule Bonfire.Common.Import do
     end
   end
 
+  # an instance-wide import is only of block lists, by someone who may block for the instance
+  defp check_instance_wide(false, _user, _keys), do: :ok
+
+  defp check_instance_wide(true, user, keys) do
+    cond do
+      keys -- @instance_wide_types != [] ->
+        error(
+          keys -- @instance_wide_types,
+          l("Only blocks, ghosts and silences can be imported for the whole instance")
+        )
+
+      Utils.maybe_apply(Bonfire.Boundaries, :can?, [user, :block, :instance]) != true ->
+        error(l("You may not import blocks for the whole instance."))
+
+      true ->
+        :ok
+    end
+  end
+
+  # whatever the keys, the source's jobs must only block, for the whole instance
+  defp check_instance_wide_ops(false, _materialized), do: :ok
+
+  defp check_instance_wide_ops(true, materialized) do
+    case Enum.reject(List.wrap(materialized[:jobs]), &(&1.op in @instance_wide_ops)) do
+      [] ->
+        :ok
+
+      other ->
+        error(
+          Enum.map(other, & &1.op),
+          l("Only blocks, ghosts and silences can be imported for the whole instance")
+        )
+    end
+  end
+
   # an import staged from a link, with "keep importing" ticked, is saved as the person's subscription to the link (see `Bonfire.Social.Import.Subscriptions`); what was picked is kept, so each fetch can import it again
-  defp keep_importing(scope, %{link: link, source: source} = staged, keys, opts)
+  defp keep_importing(scope, %{link: link, source: _} = staged, keys, opts)
        when is_binary(link) do
     if opts[:keep_importing] == true do
-      chosen = opts |> Keyword.drop([:only, :keep_importing, :current_user]) |> Map.new()
+      chosen =
+        opts
+        |> Keyword.drop([:only, :keep_importing, :current_user, :scope, :interval])
+        |> Map.new()
 
       case Utils.maybe_apply(Bonfire.Social.Import.Subscriptions, :subscribe, [
              scope,
@@ -717,14 +821,17 @@ defmodule Bonfire.Common.Import do
                # a link several sources were found for is kept as the pasted one, each source keeping the link it staged
                link: staged[:detected][:link] || link,
                source_link: link,
-               source: source_key(source),
+               source: staged_key(staged),
                keys: keys,
                options: chosen,
+               # how often was picked, else how often the source says the link changes
+               interval: minutes(opts[:interval]),
                refresh_minutes: staged[:refresh_minutes],
                name: staged[:name],
                stage_options: staged[:stage_options],
                etag: staged[:etag],
-               last_modified: staged[:last_modified]
+               last_modified: staged[:last_modified],
+               scope: opts[:scope]
              }
            ]) do
         {:ok, _} -> :ok
@@ -734,6 +841,18 @@ defmodule Bonfire.Common.Import do
   end
 
   defp keep_importing(_scope, _staged, _keys, _opts), do: nil
+
+  # a number of minutes, as a form sends it or given, else nil
+  defp minutes(minutes) when is_integer(minutes) and minutes > 0, do: minutes
+
+  defp minutes(minutes) when is_binary(minutes) do
+    case Integer.parse(minutes) do
+      {minutes, ""} when minutes > 0 -> minutes
+      _ -> nil
+    end
+  end
+
+  defp minutes(_), do: nil
 
   @doc false
   def enqueue_archive_cleanup(dir) do
@@ -961,7 +1080,9 @@ defmodule Bonfire.Common.Import do
              user,
              staged,
              [only: keys] ++
-               option_flags(items, keys, args["options"], user) ++ field_opts(args["fields"])
+               option_flags(items, keys, args["options"], user) ++
+               field_opts(args["fields"]) ++
+               if(args["scope"] == "instance_wide", do: [scope: :instance_wide], else: [])
            ) do
         {:ok, _report} -> :ok
         other -> other

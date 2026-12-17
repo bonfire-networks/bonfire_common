@@ -13,7 +13,7 @@ defmodule Bonfire.Common.ImportModule do
   @typedoc """
   One thing a source offers. `key` is an atom for an importable item, since it maps to an import type, and the file name for one that can't be imported. `detail` replaces the count in its label when given.
 
-  `options` are choices about how the item is imported, shown as checkboxes under it: each ticked one reaches `materialize/3` as `key: true` in its opts, and each unticked one as `key: false`. An option with `admin_only?: true` is only offered to, and only honoured for, an instance admin.
+  `options` are choices about how the item is imported, shown as checkboxes under it: each ticked one reaches `materialize/3` as `key: true` in its opts, and each unticked one as `key: false`. An option with `admin_only?: true` is only offered to, and only honoured for, an instance admin. An option with an `interval` key (minutes, or nil for the picker's default) also has a dropdown of how often, as the option to keep a link in sync has.
   """
   @type item :: %{
           required(:key) => atom() | String.t(),
@@ -30,7 +30,8 @@ defmodule Bonfire.Common.ImportModule do
           required(:key) => atom(),
           required(:label) => String.t(),
           required(:default) => boolean(),
-          optional(:admin_only?) => boolean()
+          optional(:admin_only?) => boolean(),
+          optional(:interval) => pos_integer() | nil
         }
 
   @typedoc """
@@ -75,7 +76,7 @@ defmodule Bonfire.Common.ImportModule do
   @doc "Source role: checks the input and lists what it offers."
   @callback stage(input :: any()) :: {:ok, staged()} | {:error, any()}
 
-  @doc "Source role: turns the picked items of a staged import into jobs (see `t:materialized/0`), in the job preparing the import. `opts` has `current_user:` (who's importing) and each of the picked items' options as `key: true | false` (see `t:item/0`)."
+  @doc "Source role: turns the picked items of a staged import into jobs (see `t:materialized/0`), in the job preparing the import. `opts` has `current_user:` (who's importing) and each of the picked items' options as `key: true | false` (see `t:item/0`). A sync of a kept link adds `sync: true`, and an import for the whole instance adds `scope: :instance_wide` (its jobs then block for the instance, not for `current_user`)."
   @callback materialize(staged(), keys :: [atom()], opts :: Keyword.t()) ::
               {:ok, materialized()} | {:error, any()}
 
