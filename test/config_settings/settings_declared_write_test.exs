@@ -87,6 +87,19 @@ defmodule Bonfire.Common.SettingsDeclaredWriteTest do
     assert stored(@title) == "007"
   end
 
+  test "a declared string such as coordinates is not tried as a number, where an undeclared value is converted" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = put_instance(@title, "50.432,-3.684")
+      end)
+
+    refute log =~ "Float.parse found extra data"
+    assert stored(@title) == "50.432,-3.684"
+
+    assert {:ok, _} = put_instance(@undeclared, "5")
+    assert stored(@undeclared) == 5
+  end
+
   # the federation mode's form sends "false" and "allowlist_only", and its readers compare `false` and `:allowlist_only`
   test "a key declared without a type gets its value converted, as an undeclared one does" do
     for {sent, read} <- [{"false", false}, {"true", true}, {"minimal", :minimal}] do

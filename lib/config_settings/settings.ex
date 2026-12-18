@@ -983,26 +983,36 @@ defmodule Bonfire.Common.Settings do
       also_discard_unknown_nested_keys: false
     ]
 
-    converted = input_to_atoms(data, atom_opts)
-
-    if is_map(converted) and ConfigSettingsRegistry.any_declared?() do
-      # the same keys, with the values as they came
+    if ConfigSettingsRegistry.any_declared?() do
+      # the keys as atoms, with the values as they came
       raw =
         input_to_atoms(data, Keyword.merge(atom_opts, values: false, values_to_integers: false))
 
-      {:ok, kept, _} =
-        walk_settings(converted, nil, &ConfigSettingsRegistry.declaration/1, fn
-          declaration, value, path, _keys, acc ->
-            {:ok, if(declaration[:type], do: raw_at(raw, path), else: value), acc}
-        end)
+      if is_map(raw) do
+        # the values of declared typed keys are taken out before the others are converted, so that they are never tried as numbers or atoms (eg. "50.432,-3.684"), then put back as they came
+        {:ok, untyped, typed} =
+          walk_settings(raw, [], &ConfigSettingsRegistry.declaration/1, fn
+            declaration, value, path, _keys, acc ->
+              if declaration[:type], do: {:drop, [{path, value} | acc]}, else: {:ok, value, acc}
+          end)
 
-      kept
+        Enum.reduce(typed, input_to_atoms(untyped, atom_opts), fn {path, value}, tree ->
+          put_raw_at(tree, path, value)
+        end)
+      else
+        input_to_atoms(data, atom_opts)
+      end
     else
-      converted
+      input_to_atoms(data, atom_opts)
     end
   end
 
-  defp raw_at(raw, path), do: Enum.reduce(path, raw, &if(is_map(&2), do: Map.get(&2, &1)))
+  defp put_raw_at(tree, [key], value) when is_map(tree), do: Map.put(tree, key, value)
+
+  defp put_raw_at(tree, [key | path], value) when is_map(tree),
+    do: Map.put(tree, key, put_raw_at(Map.get(tree, key) || %{}, path, value))
+
+  defp put_raw_at(tree, _path, _value), do: tree
 
   # what `Config.keys_tree/1` puts before a key path that starts with `key` (the otp_app, if `key` is not one), so that a path as written is matched with the registry's keys (otp_app first)
   defp key_prefix(key) when is_atom(key) do
