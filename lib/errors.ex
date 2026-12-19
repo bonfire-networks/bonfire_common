@@ -262,16 +262,25 @@ defmodule Bonfire.Common.Errors do
     end
   end
 
+  @doc "The configured Sentry DSN as a string, or nil when Sentry is off or not set up. Every Sentry hook checks it."
   def maybe_sentry_dsn do
-    case Bonfire.Common.Extend.extension_enabled?(:sentry) and
-           Bonfire.Common.Utils.maybe_apply(Sentry.Config, :dsn, [], fallback_return: nil) do
-      dsn when is_binary(dsn) ->
-        dsn
-
-      _ ->
-        nil
-    end
+    (Bonfire.Common.Extend.extension_enabled?(:sentry) and
+       Bonfire.Common.Utils.maybe_apply(Sentry.Config, :dsn, [], fallback_return: nil))
+    |> dsn_string()
   end
+
+  @doc """
+  The DSN string from what `Sentry.Config.dsn/0` gives: Sentry parses the configured DSN into a `%Sentry.DSN{}`, which keeps the string as `original_dsn`.
+
+      iex> Bonfire.Common.Errors.dsn_string(%{original_dsn: "https://public@sentry.example.com/1"})
+      "https://public@sentry.example.com/1"
+
+      iex> Bonfire.Common.Errors.dsn_string(nil)
+      nil
+  """
+  def dsn_string(%{original_dsn: dsn}) when is_binary(dsn), do: dsn
+  def dsn_string(dsn) when is_binary(dsn), do: dsn
+  def dsn_string(_), do: nil
 
   @ip_headers ~w(x-forwarded-for x-real-ip forwarded cf-connecting-ip true-client-ip x-client-ip)
 

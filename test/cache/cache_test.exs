@@ -22,6 +22,62 @@ defmodule Bonfire.Common.CacheTest do
     end
   end
 
+  # a loader that raises (eg. a query that times out) takes down the process that called it, and every later call tries again. With `guard: true` the raise becomes an error, which the cache keeps for a short while, and `fallback:` is what the caller gets in its place
+  describe "maybe_apply_cached/3 with guard: true" do
+    defp failing_loader(counter) do
+      fn ->
+        :counters.add(counter, 1, 1)
+        raise "the loader failed"
+      end
+    end
+
+    defp cache_key(name), do: "guard_#{name}:#{System.unique_integer([:positive])}"
+
+    test "a loader that raises gives the fallback, and the failure is not run again on the next call" do
+      counter = :counters.new(1, [])
+      opts = [cache_key: cache_key("raises"), guard: true, fallback: []]
+
+      assert Cache.maybe_apply_cached(failing_loader(counter), [], opts) == []
+      assert Cache.maybe_apply_cached(failing_loader(counter), [], opts) == []
+      assert :counters.get(counter, 1) == 1
+    end
+
+    test "without a fallback the caller gets the error" do
+      counter = :counters.new(1, [])
+
+      assert {:error, %RuntimeError{message: "the loader failed"}} =
+               Cache.maybe_apply_cached(failing_loader(counter), [],
+                 cache_key: cache_key("no_fallback"),
+                 guard: true
+               )
+    end
+
+    test "control: without guard the raise reaches the caller" do
+      counter = :counters.new(1, [])
+
+      assert_raise RuntimeError, "the loader failed", fn ->
+        Cache.maybe_apply_cached(failing_loader(counter), [],
+          cache_key: cache_key("unguarded"),
+          fallback: []
+        )
+      end
+    end
+
+    test "control: a loader that works gives its value, cached" do
+      counter = :counters.new(1, [])
+      opts = [cache_key: cache_key("works"), guard: true, fallback: []]
+
+      loader = fn ->
+        :counters.add(counter, 1, 1)
+        [:a_result]
+      end
+
+      assert Cache.maybe_apply_cached(loader, [], opts) == [:a_result]
+      assert Cache.maybe_apply_cached(loader, [], opts) == [:a_result]
+      assert :counters.get(counter, 1) == 1
+    end
+  end
+
   describe "get_many/2" do
     test "returns the hits as a map and leaves out the misses" do
       n = System.unique_integer([:positive])
