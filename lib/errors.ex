@@ -282,6 +282,51 @@ defmodule Bonfire.Common.Errors do
   def dsn_string(dsn) when is_binary(dsn), do: dsn
   def dsn_string(_), do: nil
 
+  @doc """
+  Sentry's `should_report_error_callback` for the Oban integration: reports a failing job only on its last attempt, when Oban gives up on it. Earlier attempts are retried, and many of them then succeed.
+
+  Sentry calls it with the worker and the job, not the error, so it can't tell one error from another. An expected failure should end the job with `{:cancel, reason}` instead, which Sentry does not report. A job that fails the same way on every attempt reaches Sentry once, after its last attempt.
+
+      iex> Bonfire.Common.Errors.sentry_report_oban_error?(SomeWorker, %{attempt: 1, max_attempts: 3})
+      false
+      iex> Bonfire.Common.Errors.sentry_report_oban_error?(SomeWorker, %{attempt: 3, max_attempts: 3})
+      true
+  """
+  def sentry_report_oban_error?(_worker, %{attempt: attempt, max_attempts: max_attempts}),
+    do: attempt >= max_attempts
+
+  @doc """
+  The Sentry message for a remote fetch given up because the remote refused it (the `[:activity_pub, :fetch, :refused]` telemetry event), as `{message, opts}` for `Sentry.capture_message/2`, or nil when it is not worth reporting.
+
+  Only a refusal marked `signature_failed?` is reported: the remote could not verify our signature, which may be our bug (eg. our key or signing). Other refusals (a 403, a 401 naming no signature problem) are expected and give nil. Each host is one Sentry issue (`fingerprint`), so many hosts refusing at once shows as many issues, not one that only grows. Whether the refusal names a signature is guessed from the remote's message (see `ActivityPub.Federator.Fetcher.signature_refused?/1`), so a server that words it otherwise is not reported.
+
+      iex> Bonfire.Common.Errors.fetch_refused_sentry_event(%{signature_failed?: false, host: "example.local"})
+      nil
+  """
+  def fetch_refused_sentry_event(%{signature_failed?: true, host: host} = metadata) do
+    reason = metadata[:reason]
+
+    {"A remote instance could not verify our signature: %s",
+     level: :warning,
+     fingerprint: ["activity_pub_signature_refused", to_string(host)],
+     interpolation_parameters: [host],
+     extra: %{
+       reason: if(is_binary(reason), do: reason, else: inspect(reason)),
+       url: metadata[:url]
+     }}
+  end
+
+  def fetch_refused_sentry_event(_), do: nil
+
+  @doc "Telemetry handler for `[:activity_pub, :fetch, :refused]`: sends the refusals `fetch_refused_sentry_event/1` picks to Sentry. Does nothing when Sentry is not loaded."
+  def sentry_report_fetch_refused(_event, _measurements, metadata, _config) do
+    with {message, opts} <- fetch_refused_sentry_event(metadata) do
+      Bonfire.Common.Utils.maybe_apply(Sentry, :capture_message, [message, opts],
+        fallback_return: nil
+      )
+    end
+  end
+
   @ip_headers ~w(x-forwarded-for x-real-ip forwarded cf-connecting-ip true-client-ip x-client-ip)
 
   @doc """

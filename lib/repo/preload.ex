@@ -743,7 +743,8 @@ defmodule Bonfire.Common.Repo.Preload do
 
     objects
     |> Enum.flat_map(fn obj ->
-      case get_in(obj, path) do
+      # `ed/3`, not `get_in`: an association part-way down that isn't loaded has nothing to follow, where `get_in` raises
+      case ed(obj, path, nil) do
         %Pointer{table_id: table_id} ->
           case Needle.Tables.schema(table_id) do
             {:ok, schema} ->

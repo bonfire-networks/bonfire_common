@@ -46,6 +46,13 @@ defmodule Bonfire.Common.Telemetry do
         config: %{metadata: [:file, :line]}
       })
 
+      :telemetry.attach(
+        "bonfire-sentry-fetch-refused",
+        [:activity_pub, :fetch, :refused],
+        &Bonfire.Common.Errors.sentry_report_fetch_refused/4,
+        nil
+      )
+
       IO.puts("Sentry telemetry is set up...")
     end
   end

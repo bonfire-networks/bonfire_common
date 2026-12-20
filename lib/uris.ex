@@ -836,10 +836,15 @@ defmodule Bonfire.Common.URIs do
   end
 
   # A local actor uses the ULID scheme iff its id sorts after the instance's recorded cutoff i.e. it was created after this instance first booted with this feature (the cutoff is auto-recorded per instance by `Bonfire.Common.Settings.IdCutoffs`; in test env it defaults to epoch-zero via config/test.exs — see the IdCutoffs moduledoc for how tests override it).
-  # Well-known singleton actors (e.g. the service/instance actor, whose hand-crafted id sorts after real ULIDs) are exempted so they always keep their stable username-based URL.
+  # The instance's bots (`Bonfire.Federate.ActivityPub.AdapterUtils.service_character_ids/0`, whose hand-crafted ids sort after real ULIDs) are exempted so they always keep their stable username-based URL.
   defp new_actor_scheme?(id) when is_binary(id) do
     Bonfire.Common.Settings.IdCutoffs.after?(:ulid_actor_ids_since, id) and
-      id not in Bonfire.Common.Config.get(:reserved_username_actor_ids, [])
+      id not in Utils.maybe_apply(
+        Bonfire.Federate.ActivityPub.AdapterUtils,
+        :service_character_ids,
+        [],
+        fallback_return: []
+      )
   end
 
   defp new_actor_scheme?(_), do: false
