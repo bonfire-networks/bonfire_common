@@ -326,7 +326,7 @@ defmodule Bonfire.Common.EnvConfig do
   def maybe_want(input, true, want_values) do
     with {:ok, wanted_map} <- Want.map(input, prepare_want_map_schema(want_values)) do
       # TODO: submit PR to Want adding an option to include unknown keys instead
-      {:ok, Enum.into(wanted_map, input) |> Map.new()}
+      {:ok, Map.merge(Map.new(input), wanted_map)}
     end
   end
 

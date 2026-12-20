@@ -1,4 +1,4 @@
-# Nebulex dependency path
+# Nebulex dependency path: its shared tests load only when the dep itself is a clone (the hex package ships no tests)
 nbx_dep_path = Mix.Project.deps_paths()[:nebulex]
 _test_path = Path.dirname(__ENV__.file)
 
@@ -21,5 +21,6 @@ if File.exists?("#{nbx_dep_path}/test/") do
   #   Code.require_file("#{test_path}/cache_support/" <> file, __DIR__)
   # end
 else
-  IO.warn("You need to clone the nebulex dep to run its tests")
+  # without a clone the shared nebulex tests are skipped, as expected in CI
+  IO.puts("The nebulex dep has no tests (the hex package), so its shared cache tests are skipped")
 end
