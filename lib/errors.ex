@@ -244,8 +244,18 @@ defmodule Bonfire.Common.Errors do
       {:capture_message, ["Not found or permitted", [extra: %{error: "nil", message: "Not found or permitted"}]]}
   """
   def sentry_capture(msg, error, stacktrace) do
-    if not federation_job?(msg), do: do_sentry_capture(msg, error, stacktrace)
+    if not federation_job?(msg) and not expected_fail?(msg) and not expected_fail?(error),
+      do: do_sentry_capture(msg, error, stacktrace)
   end
+
+  @doc "Whether the error (or `{:error, error}`) is a `Bonfire.Fail` or `Bonfire.Fail.Auth` with a status below 500 (eg. not found, bad request, unauthorized): an expected outcome the user is told about, not a bug to report."
+  def expected_fail?({:error, error}), do: expected_fail?(error)
+
+  def expected_fail?(%struct{status: status})
+      when struct in [Bonfire.Fail, Bonfire.Fail.Auth] and is_integer(status) and status < 500,
+      do: true
+
+  def expected_fail?(_), do: false
 
   # a failed job of a queue the Federation Status page lists is shown there, and Sentry's Oban integration reports its last attempt, so it isn't sent again here
   defp federation_job?(%{queue: queue}) when not is_nil(queue),

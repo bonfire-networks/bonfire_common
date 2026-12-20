@@ -68,6 +68,30 @@ defmodule Bonfire.Common.Errors.SentryDebugCaptureTest do
     refute Keyword.has_key?(opts, :request)
   end
 
+  describe "a Bonfire.Fail" do
+    test "with a 4xx status as the log message is not sent" do
+      assert nil == Errors.sentry_capture(Bonfire.Fail.fail(:not_found), nil, nil)
+      assert nil == Errors.sentry_capture(Bonfire.Fail.fail(:bad_request), nil, @stacktrace)
+    end
+
+    test "with a 4xx status as the error, bare or in an error tuple, is not sent" do
+      fail = Bonfire.Fail.fail(:not_found)
+      assert nil == Errors.sentry_capture("Not found or permitted", fail, @stacktrace)
+      assert nil == Errors.sentry_capture("Not found or permitted", {:error, fail}, nil)
+    end
+
+    test "with a 5xx status is still sent" do
+      fail = %Bonfire.Fail{code: :server_error, message: "Boom", status: 500}
+      assert {:capture_exception, [^fail, _opts]} = Errors.sentry_capture("Boom", fail, nil)
+      assert {:capture_exception, [^fail, _opts]} = Errors.sentry_capture("Boom", {:error, fail}, nil)
+    end
+
+    test "a plain exception is still sent" do
+      exception = %RuntimeError{message: "bug"}
+      assert {:capture_exception, [^exception, _opts]} = Errors.sentry_capture("Oops", exception, nil)
+    end
+  end
+
   describe "a failed Oban job" do
     @error %Oban.PerformError{
       message: "ActivityPub.Federator.Workers.ReceiverWorker failed with {:error, :remote_error}",
