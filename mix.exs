@@ -55,5 +55,6 @@ defmodule Bonfire.Common.MixProject do
   defp elixirc_paths(_), do: ["lib"]
 
   # Run "mix help compile.app" to learn about applications.
-  def application, do: [extra_applications: [:logger]]
+  # `os_mon` (which starts `sasl` and its `:alarm_handler`) raises the alarms `Bonfire.Common.Telemetry.SystemMonitor` reports
+  def application, do: [extra_applications: [:logger, :os_mon]]
 end

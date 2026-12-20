@@ -220,47 +220,70 @@ defmodule Bonfire.Common.Errors do
     debug_maybe_sentry(msg, exception, stacktrace)
   end
 
-  defp debug_maybe_sentry(msg, {:error, %_{} = exception}, stacktrace),
-    do: debug_maybe_sentry(msg, exception, stacktrace)
-
   # FIXME: sentry lib often crashes
-  defp debug_maybe_sentry(msg, exception, stacktrace)
-       when not is_nil(stacktrace) and stacktrace != [] and
-              is_exception(exception) do
-    if Bonfire.Common.Errors.maybe_sentry_dsn() do
-      # through `maybe_apply` because the `sentry` dep is not compiled in every env (eg. test)
-      Bonfire.Common.Utils.maybe_apply(
-        Sentry,
-        :capture_exception,
-        [
-          exception,
-          [stacktrace: stacktrace, extra: Bonfire.Common.Enums.map_new(msg, :error)]
-        ],
-        fallback_return: nil
-      )
-
-      # |> debug()
-    end
-  end
-
   defp debug_maybe_sentry(msg, error, stacktrace) do
-    if Bonfire.Common.Errors.maybe_sentry_dsn() do
-      # TODO: `stacktrace` and `extra` are passed to `inspect/2` here, not to Sentry, so Sentry never receives them; move them to the second argument of `capture_message/2`
-      Bonfire.Common.Utils.maybe_apply(
-        Sentry,
-        :capture_message,
-        [
-          inspect(error,
-            stacktrace: stacktrace || [],
-            extra: Bonfire.Common.Enums.map_new(msg, :error)
-          )
-        ],
-        fallback_return: nil
-      )
-
-      # |> debug()
+    with dsn when is_binary(dsn) <- maybe_sentry_dsn(),
+         {function, args} <- sentry_capture(msg, error, stacktrace) do
+      # through `maybe_apply` because the `sentry` dep is not compiled in every env (eg. test)
+      Bonfire.Common.Utils.maybe_apply(Sentry, function, args, fallback_return: nil)
     end
   end
+
+  @doc """
+  What `debug_log/5` sends to Sentry for a logged error, as `{function, args}` for the `Sentry` module, or nil when it sends nothing.
+
+  - An exception (or `{:error, exception}`) goes to `Sentry.capture_exception/2`, with the stacktrace when there is one.
+  - Any other error goes to `Sentry.capture_message/2`, titled with the log message when it is a string, else with the inspected error. The inspected error is in `extra` as `:error`, and the stacktrace is attached when there is one.
+  - `extra` is the log message: as is when it is a map (eg. a failed job's id, queue, worker and args), else as `:message`.
+  - A `:uri` in a map log message (eg. the page of a LiveView error) is the event's request URL. It replaces the URL of the process's request context, if one is set.
+  - Nothing is sent (nil) for a failed job (a map log message with `:queue`, as `Bonfire.Common.Telemetry` logs it) of a queue the Federation Status page lists (`Bonfire.Common.ObanPresets.federation_queues/0`): the page shows it, and Sentry's Oban integration reports its last attempt. A job of any other queue is sent on every attempt.
+
+  Limits: a title is grouped by Sentry as written, so a log message that inlines ids makes one issue per id; log a fixed message and put the ids in a map instead. A message containing `%s` is read by Sentry as an interpolation marker. An error logged outside a request (eg. in a job) has no URL unless its log message carries a `:uri`.
+
+      iex> Bonfire.Common.Errors.sentry_capture("Not found or permitted", nil, nil)
+      {:capture_message, ["Not found or permitted", [extra: %{error: "nil", message: "Not found or permitted"}]]}
+  """
+  def sentry_capture(msg, error, stacktrace) do
+    if not federation_job?(msg), do: do_sentry_capture(msg, error, stacktrace)
+  end
+
+  # a failed job of a queue the Federation Status page lists is shown there, and Sentry's Oban integration reports its last attempt, so it isn't sent again here
+  defp federation_job?(%{queue: queue}) when not is_nil(queue),
+    do: to_string(queue) in Enum.map(Bonfire.Common.ObanPresets.federation_queues(), &to_string/1)
+
+  defp federation_job?(_), do: false
+
+  defp do_sentry_capture(msg, {:error, %_{} = exception}, stacktrace)
+       when is_exception(exception),
+       do: do_sentry_capture(msg, exception, stacktrace)
+
+  defp do_sentry_capture(msg, exception, stacktrace) when is_exception(exception) do
+    {:capture_exception, [exception, sentry_opts(msg, stacktrace, %{})]}
+  end
+
+  defp do_sentry_capture(msg, error, stacktrace) do
+    title = if is_binary(msg) and msg != "", do: msg, else: inspect(error)
+
+    {:capture_message, [title, sentry_opts(msg, stacktrace, %{error: inspect(error)})]}
+  end
+
+  defp sentry_opts(msg, stacktrace, extra) do
+    opts = [extra: Map.merge(sentry_extra(msg), extra)]
+
+    opts =
+      case msg do
+        %{uri: uri} when is_binary(uri) and uri != "" -> [request: %{url: uri}] ++ opts
+        _ -> opts
+      end
+
+    if is_list(stacktrace) and stacktrace != [],
+      do: [stacktrace: stacktrace] ++ opts,
+      else: opts
+  end
+
+  defp sentry_extra(nil), do: %{}
+  defp sentry_extra(msg) when is_map(msg) and not is_struct(msg), do: msg
+  defp sentry_extra(msg), do: %{message: error_msg(msg)}
 
   @doc "The configured Sentry DSN as a string, or nil when Sentry is off or not set up. Every Sentry hook checks it."
   def maybe_sentry_dsn do
@@ -342,7 +365,7 @@ defmodule Bonfire.Common.Errors do
     %{
       event
       | user: if(is_map(user), do: Map.delete(user, :ip_address), else: user),
-        request: sentry_strip_request_ip(request)
+        request: request |> sentry_inherit_request() |> sentry_strip_request_ip()
     }
   end
 
@@ -357,6 +380,19 @@ defmodule Bonfire.Common.Errors do
   end
 
   defp sentry_strip_request_ip(request), do: request
+
+  # Sentry keeps its context in the Logger metadata, which a spawned process (a `Task`, `start_async`) doesn't inherit, so an event sent from one has no request: take the request of the nearest ancestor with Logger metadata. The walk runs only for an event with no URL. Limits: it stops at the nearest ancestor with any Logger metadata, even one with no Sentry context, and doesn't reach an Oban job enqueued by a request.
+  defp sentry_inherit_request(%{url: url} = request) when url in [nil, ""] do
+    case ProcessTree.get(:"$logger_metadata$") do
+      %{__sentry__: %{request: %{url: url} = inherited}} when is_binary(url) and url != "" ->
+        if is_struct(request), do: struct(request, inherited), else: Map.merge(request, inherited)
+
+      _ ->
+        request
+    end
+  end
+
+  defp sentry_inherit_request(request), do: request
 
   def debug_banner_with_trace(kind, exception, stacktrace, opts \\ []) do
     exception = if exception, do: debug_banner(kind, exception, stacktrace, opts)

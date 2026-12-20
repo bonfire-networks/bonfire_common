@@ -36,6 +36,8 @@ defmodule Bonfire.Common.Telemetry do
     setup_liveview_debugging()
     IO.puts("LiveView logging is set up...")
 
+    setup_system_monitor()
+
     setup_wobserver()
 
     # Corsica.Telemetry.attach_default_handler(log_levels: [rejected: :warning, invalid: :warning])
@@ -86,6 +88,28 @@ defmodule Bonfire.Common.Telemetry do
           |> OpentelemetryEcto.setup()
     else
       IO.puts("NOTE: OTLP (open telemetry) data will NOT be collected")
+    end
+  end
+
+  @doc """
+  Puts `Bonfire.Common.Telemetry.SystemMonitor` in place of OTP's default handler of `:alarm_handler`, so the alarms set by `os_mon` (disk almost full, memory high), `Bonfire.Common.Telemetry.DiskSpace` (disk low, whose checks start here) and `Bonfire.Common.Overload` are logged and emailed. The alarms already set are handed over.
+
+  Does nothing when `:alarm_handler` isn't running (`sasl` not started) or the monitor is already registered. The handler isn't supervised: if it raises, `:gen_event` removes it and alarms go unreported until the next start.
+  """
+  def setup_system_monitor do
+    monitor = Bonfire.Common.Telemetry.SystemMonitor
+
+    with pid when is_pid(pid) <- Process.whereis(:alarm_handler),
+         false <- monitor in :gen_event.which_handlers(:alarm_handler) do
+      :gen_event.swap_handler(:alarm_handler, {:alarm_handler, :swap}, {monitor, :ok})
+      |> case do
+        :ok ->
+          Bonfire.Common.Telemetry.DiskSpace.start()
+          IO.puts("System monitor alarms are set up...")
+
+        other ->
+          Logger.warning("Could not set up the system monitor alarms: #{inspect(other)}")
+      end
     end
   end
 
