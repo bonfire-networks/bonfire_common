@@ -83,12 +83,16 @@ defmodule Bonfire.Common.Errors.SentryDebugCaptureTest do
     test "with a 5xx status is still sent" do
       fail = %Bonfire.Fail{code: :server_error, message: "Boom", status: 500}
       assert {:capture_exception, [^fail, _opts]} = Errors.sentry_capture("Boom", fail, nil)
-      assert {:capture_exception, [^fail, _opts]} = Errors.sentry_capture("Boom", {:error, fail}, nil)
+
+      assert {:capture_exception, [^fail, _opts]} =
+               Errors.sentry_capture("Boom", {:error, fail}, nil)
     end
 
     test "a plain exception is still sent" do
       exception = %RuntimeError{message: "bug"}
-      assert {:capture_exception, [^exception, _opts]} = Errors.sentry_capture("Oops", exception, nil)
+
+      assert {:capture_exception, [^exception, _opts]} =
+               Errors.sentry_capture("Oops", exception, nil)
     end
   end
 
