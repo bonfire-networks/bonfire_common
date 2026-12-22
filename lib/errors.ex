@@ -32,7 +32,7 @@ defmodule Bonfire.Common.Errors do
 
   def error_msg(exception) when is_exception(exception), do: Exception.message(exception)
   def error_msg(%{message: message}), do: error_msg(message)
-  def error_msg({:error, :not_found}), do: "Not found"
+  def error_msg({:error, :not_found}), do: "Not Found"
   def error_msg({:error, error}), do: error_msg(error)
 
   def error_msg(%{__struct__: struct} = epic) when struct == Bonfire.Epics.Epic,
