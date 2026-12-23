@@ -76,6 +76,10 @@ defmodule Bonfire.Common.Telemetry.SystemMonitor do
     )
   end
 
+  # described by `Bonfire.Common.Overload`, in words meant for the admins who are emailed
+  def handle_alarm(:overload, alarm_description),
+    do: handle_alarm("The server is overloaded", alarm_description)
+
   def handle_alarm(:process_memory_high_watermark = alarm_name, alarm_description) do
     {total, allocated, {worst_pid, worst_usage}} = :memsup.get_memory_data()
     # system_memory = :memsup.get_system_memory_data()

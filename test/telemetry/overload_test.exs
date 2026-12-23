@@ -202,6 +202,74 @@ defmodule Bonfire.Common.OverloadTest do
     assert_received {:overload_notice, %{level: :soft}}
   end
 
+  describe "the alarm of a sustained :hard, emailed to the admins" do
+    # the alarm is OTP's, so one sampler's alarm is seen by every handler: read it from ours
+    defp overload_alarm do
+      Enum.find_value(Bonfire.Common.Telemetry.SystemMonitor.get_alarms(), fn
+        {:overload, description} -> description
+        _ -> nil
+      end)
+    end
+
+    defp hard!(sched_delay_us, mode) do
+      on_exit(fn -> :alarm_handler.clear_alarm(:overload) end)
+
+      ctx =
+        start!(
+          sample_fun: fn -> %{run_queue: 122, sched_delay_us: sched_delay_us} end,
+          config: [
+            run_queue_soft: 48,
+            run_queue_hard: 120,
+            run_queue_hard_multiplier: 10,
+            up_ticks: 3,
+            down_ticks: 4,
+            cooldown_ms: 0,
+            sched_delay_confirm_us: 50_000,
+            mode: mode
+          ]
+        )
+
+      tick(ctx, 3)
+      :gen_event.which_handlers(:alarm_handler)
+      assert Overload.raw_level() == :hard, "control: the level is :hard"
+      overload_alarm()
+    end
+
+    test "says in plain words how far over the limit it went" do
+      text = hard!(200, :monitor)
+
+      assert text =~ "122 tasks were waiting"
+      assert text =~ "limit of 120"
+      refute text =~ "run_queue="
+    end
+
+    test "says when tasks still got their turn quickly, so people probably didn't notice" do
+      text = hard!(200, :monitor)
+
+      assert text =~ "0.2 ms"
+      assert text =~ "probably didn't notice"
+    end
+
+    test "says when tasks really waited, so the site was slow" do
+      text = hard!(85_000, :monitor)
+
+      assert text =~ "85 ms"
+      assert text =~ "slow"
+      refute text =~ "probably didn't notice"
+    end
+
+    test "says nothing was turned away in :monitor mode" do
+      assert hard!(200, :monitor) =~ "Nothing was turned away"
+    end
+
+    test "says requests are asked to try again later in :enforce mode" do
+      text = hard!(200, :enforce)
+
+      assert text =~ "try again later"
+      refute text =~ "Nothing was turned away"
+    end
+  end
+
   test "pressure/0 exposes the latest sample for the recorder" do
     ctx = start!()
     set_runq(ctx, 7)

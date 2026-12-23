@@ -253,9 +253,14 @@ defmodule Bonfire.Common.Overload do
     # alerting rides the existing SystemMonitor alarm handler (logs + emails the admin)
     safe(fn ->
       cond do
-        to == :hard -> :alarm_handler.set_alarm({:overload, "run_queue=#{value}"})
-        from == :hard -> :alarm_handler.clear_alarm(:overload)
-        true -> :ok
+        to == :hard ->
+          :alarm_handler.set_alarm({:overload, alarm_description(value, sched_delay_us, cfg)})
+
+        from == :hard ->
+          :alarm_handler.clear_alarm(:overload)
+
+        true ->
+          :ok
       end
     end)
 
@@ -266,6 +271,40 @@ defmodule Bonfire.Common.Overload do
         down_streak: 0,
         up_streaks: %{soft: 0, hard: 0}
     }
+  end
+
+  # What the admins are emailed, in plain words: how far over the limit it went, whether people noticed (the scheduling delay, as judged by `:sched_delay_confirm_us`), and whether anything was turned away
+  defp alarm_description(value, sched_delay_us, cfg) do
+    [
+      "The server had more work than it could keep up with: #{value} tasks were waiting for a processor, over the configured limit of #{cfg[:run_queue_hard]}#{per_core(cfg)}, for #{cfg[:up_ticks]} checks in a row.",
+      delay_description(sched_delay_us, cfg),
+      if(cfg[:mode] == :enforce,
+        do:
+          "Overload protection is on, so until the load drops some requests are asked to try again later.",
+        else: "Nothing was turned away, as overload protection is only watching (`monitor` mode)."
+      ),
+      "This is the only email for this episode. Look for \"Overload level\" in the logs for details."
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp per_core(cfg) do
+    if multiplier = cfg[:run_queue_hard_multiplier],
+      do: " (#{multiplier} per processor core)",
+      else: ""
+  end
+
+  defp delay_description(nil, _cfg), do: nil
+
+  defp delay_description(sched_delay_us, cfg) do
+    ms = sched_delay_us / 1000
+    ms = if ms >= 10, do: round(ms), else: Float.round(ms, 1)
+
+    if sched_delay_us >= (cfg[:sched_delay_confirm_us] || 50_000),
+      do: "Tasks waited about #{ms} ms for their turn, so pages and federation were slow.",
+      else:
+        "Tasks still got their turn quickly (a delay of about #{ms} ms), so people using the site probably didn't notice."
   end
 
   defp publish(state, cfg) do

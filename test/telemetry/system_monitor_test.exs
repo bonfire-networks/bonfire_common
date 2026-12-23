@@ -53,9 +53,10 @@ defmodule Bonfire.Common.Telemetry.SystemMonitorTest do
   test "a sustained overload warns with the alarm" do
     on_exit(fn -> :alarm_handler.clear_alarm(:overload) end)
 
-    log = set_alarm({:overload, "run_queue=500"})
+    log = set_alarm({:overload, "500 tasks were waiting"})
 
-    assert log =~ "System monitor alarm: overload"
-    assert log =~ "run_queue=500"
+    # the title of the email, in plain words
+    assert log =~ "System monitor alarm: The server is overloaded"
+    assert log =~ "500 tasks were waiting"
   end
 end
