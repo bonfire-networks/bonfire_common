@@ -475,7 +475,9 @@ defmodule Bonfire.Common.Import do
     unfurled =
       with true <- read_for_unfurl?(path, content_type),
            {:ok, unfurled} when is_map(unfurled) <-
-             Unfurl.unfurl_html(url, File.read!(path),
+             Unfurl.unfurl_html(
+               url,
+               Unfurl.Fetcher.decode_body(%{body: File.read!(path), headers: headers}),
                skip_fetches: true,
                collect_links: true,
                extra: %{status_code: 200}

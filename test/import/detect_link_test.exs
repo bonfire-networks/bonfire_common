@@ -115,6 +115,27 @@ defmodule Bonfire.Common.DetectLinkTest do
     assert File.read!(path) =~ "/feed.ics"
   end
 
+  # gives the page's title back as the link it claims, to show what a source is handed
+  defmodule Title do
+    @behaviour Bonfire.Common.ImportModule
+    def import_source, do: :title
+    def import_source_label, do: "Title"
+    def detect_link(_link, %{other: %{"title" => title}}), do: {1, title}
+    def detect_link(_link, _unfurled), do: nil
+  end
+
+  test "a page declared as Latin-1 in its Content-Type is handed to sources as UTF-8" do
+    serve(
+      <<"<html><head><title>Perch", 0xE8, "</title></head></html>">>,
+      "text/html; charset=iso-8859-1"
+    )
+
+    assert {:ok, [%{link: "Perchè", body_path: path}]} =
+             Import.detect_link("https://latin1.local/", sources: [title: Title])
+
+    on_exit(fn -> path && File.rm_rf(Path.dirname(path)) end)
+  end
+
   test "the link is fetched once, across detection and staging the match" do
     requests = serve(File.read!(@ics), "text/calendar")
 
