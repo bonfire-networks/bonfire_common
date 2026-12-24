@@ -136,6 +136,9 @@ defmodule Bonfire.Common.DetectLinkTest do
     on_exit(fn -> path && File.rm_rf(Path.dirname(path)) end)
   end
 
+  if !Bonfire.Common.Extend.extension_enabled?(:bonfire_gatherings),
+    do: @tag(skip: "stages a calendar, whose import is in `bonfire_gatherings`")
+
   test "the link is fetched once, across detection and staging the match" do
     requests = serve(File.read!(@ics), "text/calendar")
 

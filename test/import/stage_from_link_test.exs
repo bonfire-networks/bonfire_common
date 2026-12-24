@@ -52,6 +52,9 @@ defmodule Bonfire.Common.StageFromLinkTest do
   end
 
   for {name, link} <- [https: @https, webcal: @webcal, google: @google] do
+    if !Bonfire.Common.Extend.extension_enabled?(:bonfire_gatherings),
+      do: @tag(skip: "stages a calendar, whose import is in `bonfire_gatherings`")
+
     test "an iCal feed's #{name} link stages the same as the file" do
       requests = serve(File.read!(@ics), "text/calendar; charset=utf-8")
 
@@ -66,6 +69,9 @@ defmodule Bonfire.Common.StageFromLinkTest do
     end
   end
 
+  if !Bonfire.Common.Extend.extension_enabled?(:bonfire_wordpress),
+    do: @tag(skip: "stages a WordPress export, whose import is in `bonfire_wordpress`")
+
   test "another source is staged from a link too" do
     serve(File.read!(@wxr), "application/xml")
 
@@ -73,6 +79,9 @@ defmodule Bonfire.Common.StageFromLinkTest do
     assert_same_but_keep_importing(items, stage_items(:wordpress, @wxr))
     assert [%{key: :posts, count: 4} | _] = items
   end
+
+  if !Bonfire.Common.Extend.extension_enabled?(:bonfire_gatherings),
+    do: @tag(skip: "stages a calendar, whose import is in `bonfire_gatherings`")
 
   test "a link that answers with a web page is refused, and says to upload the file instead" do
     serve("<html><body>Log in</body></html>", "text/html; charset=utf-8")
