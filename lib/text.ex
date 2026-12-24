@@ -567,6 +567,10 @@ defmodule Bonfire.Common.Text do
   # def maybe_markdown_to_html("<"<>_ = content, opts) do
   #   maybe_markdown_to_html(" "<>content, opts) # workaround for weirdness with Earmark's parsing of html when it starts a line
   # end
+
+  def maybe_markdown_to_html("<!" <> _ = content, opts),
+    do: markdown_to_html_and_mark(content, opts)
+
   def maybe_markdown_to_html("<" <> _ = content, opts) do
     # a markdown body can start with HTML put in it before conversion (eg. a hashtag link made for remote rendering), so a caller that knows the body is markdown passes `content_format: :markdown` to convert it anyway
     if opts[:content_format] == :markdown do
