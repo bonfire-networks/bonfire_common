@@ -15,6 +15,7 @@ defmodule Bonfire.Common.Repo.MissingTablesTest do
   end
 
   alias Bonfire.Common.Config
+  require Config
   import Bonfire.Common.Extend, only: [module_enabled?: 1]
 
   test "modules_to_disable/1 includes the schema and the context that names it, and disables nothing" do
@@ -112,6 +113,43 @@ defmodule Bonfire.Common.Repo.MissingTablesTest do
 
     refute module_enabled?(MissingTableSchema)
     assert MissingTables.missing_schemas() == [MissingTableSchema]
+  end
+
+  defp clean_up_extension do
+    on_exit(fn ->
+      [otp_app | keys] = Config.keys_tree([:bonfire_test_extension, :modularity])
+      Config.delete(keys, otp_app)
+    end)
+  end
+
+  test "run/2 disables an extension whose required schema is missing, and names it in the report" do
+    clean_up_after_run()
+    clean_up_extension()
+
+    Process.put([:bonfire_common, MissingTables, :required_schemas],
+      bonfire_test_extension: [MissingTableSchema]
+    )
+
+    assert_raise RuntimeError, ~r/:bonfire_test_extension/, fn ->
+      MissingTables.run([MissingTableSchema])
+    end
+
+    assert Config.get([:bonfire_test_extension, :modularity]) == :disabled
+  end
+
+  test "run/2 leaves an extension on when the missing schema is not one it requires" do
+    clean_up_after_run()
+    clean_up_other()
+    clean_up_extension()
+
+    Process.put([:bonfire_common, MissingTables, :required_schemas],
+      bonfire_test_extension: [MissingTableSchema]
+    )
+
+    MissingTables.run([OtherMissingTableSchema], skip_err: true)
+
+    refute module_enabled?(OtherMissingTableSchema)
+    assert Config.get([:bonfire_test_extension, :modularity]) == nil
   end
 
   test "missing/1 returns only the schemas whose table does not exist" do

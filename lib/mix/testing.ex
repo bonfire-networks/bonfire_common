@@ -66,7 +66,9 @@ defmodule Bonfire.Common.Testing do
       try do
         if opts[:migrate] do
           Mix.Task.run("ecto.create")
-          Mix.Task.run("ecto.migrate")
+
+          # it stops at the first migration that fails, and without PostGIS the ones for places always do: there, only the migrator below runs, which warns and carries on
+          if System.get_env("TEST_WITHOUT_POSTGIS") != "yes", do: Mix.Task.run("ecto.migrate")
 
           EctoSparkles.Migrator.migrate_repo(repo,
             migration_error_callback_fn: &warn_migration_failed/4

@@ -850,6 +850,12 @@ defmodule Bonfire.Common.RuntimeConfig do
         do: skip,
         else: [:test_instance] ++ skip
 
+    # skip tests that need a database without PostGIS (run them with `just test-without-postgis`)
+    skip =
+      if System.get_env("TEST_WITHOUT_POSTGIS") == "yes",
+        do: skip,
+        else: [:without_postgis] ++ skip
+
     ci? = System.get_env("CI") in @yes?
     # tests to skip in CI env
     skip = if ci?, do: [:skip_ci] ++ skip, else: skip

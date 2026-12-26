@@ -83,6 +83,8 @@ defmodule Bonfire.Common.Repo.MissingTables do
 
   Schemas whose module or extension is already disabled by config (`Bonfire.Common.Extend.module_enabled?/2` is false) are not checked, not recorded and not reported: they are off on purpose. Schemas listed in `config :bonfire_common, Bonfire.Common.Repo.MissingTables, expected_missing: [...]` are still disabled and recorded when their table is missing, but are reported with `info` instead (even without `skip_err`), for a schema that stays enabled where its table exists.
 
+  An extension that is of no use without some schema names it in `config :bonfire_common, Bonfire.Common.Repo.MissingTables, required_schemas: [my_extension: [MyExtension.Schema]]`. When that schema's table is missing, the whole extension is disabled too, so its pages, components and filters that only check their own module or the extension are off as well.
+
   Limitations: a process that has already looked up a disabled module keeps its cached answer; direct calls that do not check `module_enabled?/2` still run; a module disabled here stays disabled until restart, even if the table is created meanwhile; and `expected_missing` has no effect on schemas that are not missing.
   """
   @spec run([module()], keyword()) :: :ok
@@ -99,7 +101,8 @@ defmodule Bonfire.Common.Repo.MissingTables do
   defp disable_missing(missing, opts) do
     disabled =
       for schema <- missing do
-        modules = modules_to_disable([schema])
+        # an extension is disabled the same way as a module, by its `:modularity`
+        modules = modules_to_disable([schema]) ++ extensions_requiring(schema)
 
         Enum.each(modules, fn module ->
           Config.put([module, :modularity], :disabled)
@@ -120,6 +123,13 @@ defmodule Bonfire.Common.Repo.MissingTables do
     report(expected_missing, :info)
 
     report(unexpected_missing, if(opts[:skip_err], do: :warn, else: :err))
+  end
+
+  # the extensions that declare they can't work without the schema
+  defp extensions_requiring(schema) do
+    for {extension, schemas} <- Config.get([__MODULE__, :required_schemas], []),
+        schema in List.wrap(schemas),
+        do: extension
   end
 
   defp report([], _level), do: :ok
