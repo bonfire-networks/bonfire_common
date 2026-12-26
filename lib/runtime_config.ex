@@ -272,6 +272,13 @@ defmodule Bonfire.Common.RuntimeConfig do
         ]
       ]
 
+    # How the HTTP clients that refuse private addresses resolve a host (see `Bonfire.Common.HTTP.SSRF.resolve/4`). Tests have their own resolver, as the hosts they mock don't exist.
+    if config_env() != :test do
+      for app <- [:activity_pub, :bonfire_common, :faviconic, :unfurl] do
+        config app, :ssrf, resolver: &Bonfire.Common.HTTP.SSRF.resolve/3
+      end
+    end
+
     config :bonfire_common, Bonfire.Common.Localise.Cldr, locales: :all
 
     config :bonfire_common, Bonfire.Common.AntiSpam.Akismet,

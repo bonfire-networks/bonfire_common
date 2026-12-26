@@ -50,6 +50,21 @@ defmodule Bonfire.Common.HTTP.SSRF do
     end
   end
 
+  @doc """
+  Resolves a host name for `ReqSSRF`'s `:resolver` option (set for every HTTP client that uses it in `Bonfire.Common.RuntimeConfig`), leaving link-local IPv6 addresses (`fe80::/10`) out of the answer.
+
+  `ReqSSRF` refuses a host when any one of its addresses is reserved, and some public servers have a link-local address in their DNS by mistake, next to their public one. Leaving it out is safe: connecting to a link-local IPv6 address takes the name of a network interface, which DNS can't give. All other addresses are passed on to be checked, and a host with only link-local ones counts as one that doesn't resolve, so it is still refused.
+  """
+  def resolve(host, family, timeout, getaddrs \\ &:inet.getaddrs/3) do
+    with {:ok, addresses} <- getaddrs.(host, family, timeout) do
+      {:ok, Enum.reject(addresses, &link_local_ipv6?/1)}
+    end
+  end
+
+  # fe80::/10
+  defp link_local_ipv6?({a, _, _, _, _, _, _, _}), do: a in 0xFE80..0xFEBF
+  defp link_local_ipv6?(_), do: false
+
   # Resolves the host again (refused requests only), as `ReqSSRF.check/2` doesn't say which address it refused
   defp refusal_details(url, reason) do
     host = URI.parse(url).host
