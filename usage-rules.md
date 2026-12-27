@@ -206,6 +206,8 @@ Utils.maybe_apply(Module, :function, [args], fallback_return: nil)
 Utils.debounce_apply(key, 1000, fn -> expensive_op() end)
 ```
 
+An Oban worker whose work can fetch from other fediverse servers, even indirectly (eg. looking up an account by its handle), must run it in `ActivityPub.Federator.Worker.run_job/2`, so it waits when rate limited rather than failing. See "Background Job Rules" in the usage rules of `activity_pub`.
+
 ## PubSub Integration
 
 Use the PubSub system for real-time updates:

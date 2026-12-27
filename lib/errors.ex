@@ -236,7 +236,7 @@ defmodule Bonfire.Common.Errors do
   - Any other error goes to `Sentry.capture_message/2`, titled with the log message when it is a string, else with the inspected error. The inspected error is in `extra` as `:error`, and the stacktrace is attached when there is one.
   - `extra` is the log message: as is when it is a map (eg. a failed job's id, queue, worker and args), else as `:message`.
   - A `:uri` in a map log message (eg. the page of a LiveView error) is the event's request URL. It replaces the URL of the process's request context, if one is set.
-  - Nothing is sent (nil) for a failed job (a map log message with `:queue`, as `Bonfire.Common.Telemetry` logs it) of a queue the Federation Status page lists (`Bonfire.Common.ObanPresets.federation_queues/0`): the page shows it, and Sentry's Oban integration reports its last attempt. A job of any other queue is sent on every attempt.
+  - Nothing is sent (nil) for a failed job (a map log message with `:queue`, as `Bonfire.Common.Telemetry` logs it): Sentry's Oban integration reports its last attempt (`sentry_report_oban_error?/2`), so sending it here too would report it twice.
 
   Limits: a title is grouped by Sentry as written, so a log message that inlines ids makes one issue per id; log a fixed message and put the ids in a map instead. A message containing `%s` is read by Sentry as an interpolation marker. An error logged outside a request (eg. in a job) has no URL unless its log message carries a `:uri`.
 
@@ -244,7 +244,7 @@ defmodule Bonfire.Common.Errors do
       {:capture_message, ["Not found or permitted", [extra: %{error: "nil", message: "Not found or permitted"}]]}
   """
   def sentry_capture(msg, error, stacktrace) do
-    if not federation_job?(msg) and not expected_fail?(msg) and not expected_fail?(error),
+    if not failed_job?(msg) and not expected_fail?(msg) and not expected_fail?(error),
       do: do_sentry_capture(msg, error, stacktrace)
   end
 
@@ -257,11 +257,9 @@ defmodule Bonfire.Common.Errors do
 
   def expected_fail?(_), do: false
 
-  # a failed job of a queue the Federation Status page lists is shown there, and Sentry's Oban integration reports its last attempt, so it isn't sent again here
-  defp federation_job?(%{queue: queue}) when not is_nil(queue),
-    do: to_string(queue) in Enum.map(Bonfire.Common.ObanPresets.federation_queues(), &to_string/1)
-
-  defp federation_job?(_), do: false
+  # Sentry's Oban integration reports a failed job on its last attempt, so it isn't sent again here
+  defp failed_job?(%{queue: queue, worker: _}) when not is_nil(queue), do: true
+  defp failed_job?(_), do: false
 
   defp do_sentry_capture(msg, {:error, %_{} = exception}, stacktrace)
        when is_exception(exception),

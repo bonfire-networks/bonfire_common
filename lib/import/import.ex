@@ -3,6 +3,8 @@ defmodule Bonfire.Common.Import do
   Importing data into Bonfire: the framework that extensions hook into with `Bonfire.Common.ImportModule`.
 
   A source stages a file (eg. an account archive) and lists what it offers; the picked items become jobs of this Oban worker, one per item, on the `import` queue; each job is done by the extension that declares its op. Every source's jobs share this worker, queue and args shape (`op`, `user_id`, `identifier`), so they all show in the same import status page.
+
+  Jobs run as federation jobs do (`ActivityPub.Federator.Worker.run_job/2`): one that is rate limited waits and goes on, which costs it no attempt, and one refused (eg. an account of an instance we don't federate with) is cancelled with the reason, which the status page shows. So an op's `perform_import` should return the reason it was given (through `handle_error/3`), not a text of its own.
   """
   use Oban.Worker,
     queue: :import,
@@ -1044,7 +1046,16 @@ defmodule Bonfire.Common.Import do
       :ok
 
   """
-  def perform(%{args: %{"op" => "archive_cleanup", "dir" => dir}}) when is_binary(dir) do
+  @impl Oban.Worker
+  def perform(job) do
+    # most ops fetch from other servers, so they wait when rate limited, and are cancelled when refused, as federation jobs
+    case Bonfire.Common.Extend.maybe_module(ActivityPub.Federator.Worker) do
+      nil -> do_perform(job)
+      federation_worker -> federation_worker.run_job(job, fn -> do_perform(job) end)
+    end
+  end
+
+  defp do_perform(%{args: %{"op" => "archive_cleanup", "dir" => dir}}) when is_binary(dir) do
     # only ever a dir staging made, so a job's args can't point the cleanup anywhere else
     if staged_dir?(dir) do
       # a job run before its time (Oban's inline mode runs scheduled jobs straight away) leaves the dir, since its import may not have read it yet
@@ -1060,15 +1071,15 @@ defmodule Bonfire.Common.Import do
   end
 
   # The job preparing an import (see `queue_import/4`): reads the staged import back from its dir, matches the picked items and options against what it offers (never trusting the job's args to name anything else), and imports them for the person who queued it. Options only for instance admins are dropped for anyone else.
-  def perform(%{
-        args:
-          %{
-            "op" => @materialize_op,
-            "user_id" => user_id,
-            "identifier" => source_key,
-            "dir" => dir
-          } = args
-      }) do
+  defp do_perform(%{
+         args:
+           %{
+             "op" => @materialize_op,
+             "user_id" => user_id,
+             "identifier" => source_key,
+             "dir" => dir
+           } = args
+       }) do
     with true <- staged_dir?(dir) || {:error, :not_a_staged_dir},
          {:ok, binary} <- File.read(staged_path(dir)),
          %{dir: ^dir, source: source, items: items} = staged <-
@@ -1095,27 +1106,29 @@ defmodule Bonfire.Common.Import do
     end
   end
 
-  def perform(%{
-        args: %{"op" => op, "user_id" => "instance_wide", "identifier" => identifier}
-      }) do
+  defp do_perform(%{
+         args: %{"op" => op, "user_id" => "instance_wide", "identifier" => identifier}
+       }) do
     # the job doesn't say who queued it, so nobody acts when it runs: a system path
     perform_op(op, identifier, scope: :instance_wide, skip_boundary_check: true)
   end
 
-  def perform(%{
-        args: %{
-          "op" => "circles_import",
-          "user_id" => user_id,
-          "context" => circle_name,
-          "identifier" => username
-        }
-      }) do
+  defp do_perform(%{
+         args: %{
+           "op" => "circles_import",
+           "user_id" => user_id,
+           "context" => circle_name,
+           "identifier" => username
+         }
+       }) do
     with {:ok, user} <- user_by_id_or_username(user_id) do
       perform_op("circles_import", {circle_name, username}, current_user: user)
     end
   end
 
-  def perform(%{args: %{"op" => op, "user_id" => user_id, "identifier" => identifier} = args}) do
+  defp do_perform(%{
+         args: %{"op" => op, "user_id" => user_id, "identifier" => identifier} = args
+       }) do
     with {:ok, user} <- user_by_id_or_username(user_id) do
       perform_op(
         op,
@@ -1157,14 +1170,21 @@ defmodule Bonfire.Common.Import do
   defp archive_retention,
     do: Config.get([__MODULE__, :archive_retention]) || to_timeout(day: 7)
 
-  @doc "Logs an item that failed to import, and returns the error for its job."
-  def handle_error(_op, identifier, error) when is_binary(identifier) do
-    error(error, "could not import #{identifier}")
-    {:error, Bonfire.Common.Errors.error_msg(error)}
+  @doc "Logs an item that failed to import, and returns the error for its job: a reason given as a code (eg. `{:error, :not_allowed}`) or a refusal stays as it is, so the job can go by it (see `perform/1`), anything else becomes its message."
+  def handle_error(_op, identifier, error) do
+    error(
+      error,
+      "could not import #{if is_binary(identifier), do: identifier, else: inspect(identifier)}"
+    )
+
+    job_error(error)
   end
 
-  def handle_error(_op, identifier, error) do
-    error(error, "could not import #{inspect(identifier)}")
-    {:error, Bonfire.Common.Errors.error_msg(error)}
-  end
+  defp job_error({:error, reason} = error) when is_atom(reason) and not is_nil(reason), do: error
+
+  defp job_error({:error, {kind, _reason}} = error) when kind in [:cancel, :reject, :ssrf],
+    do: error
+
+  defp job_error({kind, _reason} = refused) when kind in [:cancel, :reject], do: refused
+  defp job_error(error), do: {:error, Bonfire.Common.Errors.error_msg(error)}
 end
