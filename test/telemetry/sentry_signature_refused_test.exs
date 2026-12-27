@@ -22,6 +22,31 @@ defmodule Bonfire.Common.Errors.SentrySignatureRefusedTest do
     assert opts[:extra][:url] == "https://refusing.local/objects/1"
   end
 
+  test "the report says which worker's job it was" do
+    assert {_message, opts} =
+             Errors.fetch_refused_sentry_event(%{
+               host: "sender.local",
+               signature_failed?: true,
+               reason: "Remote response with HTTP 401: authentication NOT PASSED",
+               url: "https://sender.local/activities/1",
+               worker: "ActivityPub.Federator.Workers.ReceiverWorker"
+             })
+
+    assert opts[:tags] == %{oban_worker: "ActivityPub.Federator.Workers.ReceiverWorker"}
+  end
+
+  test "a job that names no activity is reported with an unknown host" do
+    assert {_message, opts} =
+             Errors.fetch_refused_sentry_event(%{
+               host: nil,
+               signature_failed?: true,
+               reason: "Remote response with HTTP 401: authentication NOT PASSED",
+               url: nil
+             })
+
+    assert opts[:interpolation_parameters] == ["unknown"]
+  end
+
   test "another refusal gives nothing to report" do
     assert nil ==
              Errors.fetch_refused_sentry_event(%{

@@ -333,16 +333,20 @@ defmodule Bonfire.Common.Errors do
 
   Only a refusal marked `signature_failed?` is reported: the remote could not verify our signature, which may be our bug (eg. our key or signing). Other refusals (a 403, a 401 naming no signature problem) are expected and give nil. Each host is one Sentry issue (`fingerprint`), so many hosts refusing at once shows as many issues, not one that only grows. Whether the refusal names a signature is guessed from the remote's message (see `ActivityPub.Federator.Fetcher.signature_refused?/1`), so a server that words it otherwise is not reported.
 
+  The host is the refusing one only when the job (`oban_worker` tag) was a fetch. For another job it is that of the activity it handled, which needed the fetch.
+
       iex> Bonfire.Common.Errors.fetch_refused_sentry_event(%{signature_failed?: false, host: "example.local"})
       nil
   """
   def fetch_refused_sentry_event(%{signature_failed?: true, host: host} = metadata) do
     reason = metadata[:reason]
+    host = host || "unknown"
 
     {"A remote instance could not verify our signature: %s",
      level: :warning,
-     fingerprint: ["activity_pub_signature_refused", to_string(host)],
+     fingerprint: ["activity_pub_signature_refused", host],
      interpolation_parameters: [host],
+     tags: if(worker = metadata[:worker], do: %{oban_worker: worker}, else: %{}),
      extra: %{
        reason: if(is_binary(reason), do: reason, else: inspect(reason)),
        url: metadata[:url]
