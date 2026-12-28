@@ -106,16 +106,10 @@ defmodule Bonfire.Common.Errors.SentryDebugCaptureTest do
     defp job_log(queue),
       do: %{id: 1, queue: queue, worker: "Some.Worker", args: %{}, meta: %{}, duration: 10}
 
-    test "of a queue the Federation Status page lists is not sent, as the page shows it" do
-      assert nil == Errors.sentry_capture(job_log("federator_incoming"), @error, [])
-    end
-
-    test "of another queue is sent" do
-      assert {:capture_exception, [@error, opts]} =
-               Errors.sentry_capture(job_log("import"), @error, [])
-
-      assert opts[:extra][:queue] == "import"
-      assert opts[:extra][:worker] == "Some.Worker"
+    test "of any queue is not sent, as Sentry's Oban integration reports it" do
+      for queue <- ["federator_incoming", "import", :default] do
+        assert nil == Errors.sentry_capture(job_log(queue), @error, [])
+      end
     end
   end
 end

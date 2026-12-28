@@ -1121,7 +1121,7 @@ defmodule Bonfire.Common.Text do
   defp markdown_as_html(MDEx, content, opts) do
     case MDEx.to_html(content, mdex_options(opts)) do
       {:ok, html} ->
-        html
+        remove_newlines_after_breaks(html)
 
       e ->
         error(e)
@@ -1131,6 +1131,11 @@ defmodule Bonfire.Common.Text do
 
   defp markdown_as_html(Earmark = processor, content, opts) do
     do_earmark_as_html(processor, content, opts)
+  end
+
+  # clients that lay out paragraphs with `white-space: pre-wrap` (eg. Mastodon) show a newline after a `<br>` as a second break. MDEx has no option to leave it out. In preformatted text and code the newline is content, so those are kept as they are
+  defp remove_newlines_after_breaks(html) do
+    Regex.replace(~r{(<(pre|code)\b.*?</\2>)|(<br\s*/?>)\r?\n}s, html, "\\1\\3")
   end
 
   # the options for MDEx, shared by rendering and by `parse_markdown_document/2`, so a body rendered in parts renders as it would whole

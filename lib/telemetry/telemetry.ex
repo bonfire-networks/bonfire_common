@@ -159,7 +159,7 @@ defmodule Bonfire.Common.Telemetry do
   end
 
   def handle_event([:oban, :job, :exception], measure, metadata, _) do
-    # TODO: check if still necessary now that Sentry SDK has Oban integration
+    # only logs it: Sentry's own Oban integration reports it (see `Bonfire.Common.Errors.sentry_capture/3`)
     extra =
       metadata.job
       |> Map.take([:id, :args, :meta, :queue, :worker])
