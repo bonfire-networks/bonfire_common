@@ -1621,8 +1621,9 @@ defmodule Bonfire.Common.Settings do
   defp map_put_settings(object, settings),
     do: Map.put(object, :settings, settings)
 
+  # by ID, so read from the database rather than the copy loaded in `scoped`: the merged whole is written back, so an older copy (eg. of a page left open) would undo what was saved since
   defp fetch_or_empty(scoped, opts) do
-    maybe_fetch(scoped, opts ++ [preload: true]) ||
+    maybe_fetch(uid(scoped), opts ++ [preload: true]) ||
       struct(Bonfire.Data.Identity.Settings)
   end
 
