@@ -368,6 +368,8 @@ defmodule Bonfire.Common.Errors do
   Sentry `before_send` callback that removes client IP addresses from every event, whichever integration captured it: `user.ip_address` (set by `Sentry.LiveViewHook`), `REMOTE_ADDR` (set by `Sentry.PlugContext`), and the proxy headers that carry the same address.
 
   It also drops `Bonfire.Fail` and `Bonfire.Fail.Auth` exceptions with a 4xx status (eg. not found or unauthorized), since these are expected outcomes rather than bugs.
+
+  Errors that mean the database is stopped or unreachable are grouped into one Sentry issue per clock hour. By default Sentry groups by stacktrace, so each query cut off by a database restart would be an issue, and an alert, of its own. With the hour, a later restart or outage still alerts.
   """
   def sentry_before_send(%{original_exception: %struct{status: status}})
       when struct in [Bonfire.Fail, Bonfire.Fail.Auth] and is_integer(status) and status < 500,
@@ -379,9 +381,28 @@ defmodule Bonfire.Common.Errors do
       | user: if(is_map(user), do: Map.delete(user, :ip_address), else: user),
         request: request |> sentry_inherit_request() |> sentry_strip_request_ip()
     }
+    |> sentry_group_database_unavailable()
   end
 
   def sentry_before_send(event), do: event
+
+  # `timestamp` is an ISO 8601 string in UTC, so its first 13 characters are the date and hour
+  defp sentry_group_database_unavailable(
+         %{original_exception: exception, timestamp: <<hour::binary-size(13), _::binary>>} = event
+       ) do
+    if database_unavailable?(exception),
+      do: %{event | fingerprint: ["database_unavailable", hour]},
+      else: event
+  end
+
+  defp sentry_group_database_unavailable(event), do: event
+
+  defp database_unavailable?(%Postgrex.Error{postgres: %{code: code}}),
+    do: code in [:admin_shutdown, :crash_shutdown, :cannot_connect_now]
+
+  # Postgrex gives no code for these. Only a failed connect counts: a connection lost later can be a query cut off by its timeout, and a full pool can mean overload
+  defp database_unavailable?(%DBConnection.ConnectionError{message: "tcp connect" <> _}), do: true
+  defp database_unavailable?(_), do: false
 
   defp sentry_strip_request_ip(%{env: env, headers: headers} = request) do
     %{
