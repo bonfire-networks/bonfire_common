@@ -34,8 +34,7 @@ defmodule Bonfire.Common.ErrorsLogTest do
 
     trace =
       for {name, n} <- @frame_names,
-          do:
-            {Bonfire.Common.ErrorsLogTest.Deep, name, 1, [file: ~c"lib/deep.ex", line: n]}
+          do: {Bonfire.Common.ErrorsLogTest.Deep, name, 1, [file: ~c"lib/deep.ex", line: n]}
 
     assert Untangle.log_truncate_limit() == @budget
 
