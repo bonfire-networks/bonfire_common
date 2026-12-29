@@ -78,6 +78,78 @@ defmodule Bonfire.Common.CacheTest do
     end
   end
 
+  # when a costly entry expires, everyone who asks before it is stored again would otherwise compute it too
+  describe "maybe_apply_cached/3 with single_flight: true" do
+    @askers 20
+
+    defp ask_together(loader, opts) do
+      1..@askers
+      |> Enum.map(fn _ ->
+        Task.async(fn ->
+          try do
+            Cache.maybe_apply_cached(loader, [], opts)
+          rescue
+            e -> {:raised, e}
+          end
+        end)
+      end)
+      |> Task.await_many(10_000)
+    end
+
+    # slow enough that all the askers come while it is still running
+    defp slow_loader(counter, fun) do
+      fn ->
+        :counters.add(counter, 1, 1)
+        Process.sleep(300)
+        fun.()
+      end
+    end
+
+    test "callers that miss at the same time share one run and all get its value" do
+      counter = :counters.new(1, [])
+      opts = [cache_key: cache_key("shared"), single_flight: true]
+
+      assert ask_together(slow_loader(counter, fn -> [:a_result] end), opts) ==
+               List.duplicate([:a_result], @askers)
+
+      assert :counters.get(counter, 1) == 1
+
+      # and it was stored
+      assert Cache.maybe_apply_cached(slow_loader(counter, fn -> :other end), [], opts) == [
+               :a_result
+             ]
+    end
+
+    test "with guard, callers share one failure, which is kept as without single_flight" do
+      counter = :counters.new(1, [])
+
+      opts = [
+        cache_key: cache_key("shared_failure"),
+        single_flight: true,
+        guard: true,
+        fallback: []
+      ]
+
+      loader = slow_loader(counter, fn -> raise "the loader failed" end)
+
+      assert ask_together(loader, opts) == List.duplicate([], @askers)
+      assert Cache.maybe_apply_cached(loader, [], opts) == []
+      assert :counters.get(counter, 1) == 1
+    end
+
+    test "without guard, the original exception reaches every caller" do
+      counter = :counters.new(1, [])
+      loader = slow_loader(counter, fn -> raise "the loader failed" end)
+
+      results = ask_together(loader, cache_key: cache_key("shared_raise"), single_flight: true)
+
+      assert results ==
+               List.duplicate({:raised, %RuntimeError{message: "the loader failed"}}, @askers)
+
+      assert :counters.get(counter, 1) == 1
+    end
+  end
+
   describe "get_many/2" do
     test "returns the hits as a map and leaves out the misses" do
       n = System.unique_integer([:positive])

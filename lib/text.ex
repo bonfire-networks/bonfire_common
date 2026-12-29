@@ -1699,6 +1699,59 @@ defmodule Bonfire.Common.Text do
 
   def text_only(_content), do: nil
 
+  # how many bytes of a body to convert for each character of the excerpt, to leave room for markup and link addresses
+  @excerpt_bytes_per_character 4
+
+  @doc """
+  The start of a markdown or HTML body as plain text, cut to `length` at the end of a word (see `sentence_truncate/3`).
+
+  Gives what converting the whole body and then cutting it would, but converts only its first paragraphs when they hold enough text, as converting a long article to show a few lines of it is slow. The whole body is still converted when it has no blank line to stop at (eg. most remote HTML) or defines its link addresses separately (`[text][1]`).
+
+      iex> excerpt("It's **on**, bring food\\n\\nMore later", 14, "…")
+      "It's on, bring…"
+
+      iex> excerpt("It's **on**", 250, "…")
+      "It's on"
+
+  With `skip_markdown: true` the content is known to be HTML (eg. a remote object's, which was sanitised when stored), so it's never converted, only stripped of its tags:
+
+      iex> excerpt("2 ** 3 is <b>8</b>, 2 ** 4 is 16", 250, "…", skip_markdown: true)
+      "2 ** 3 is 8, 2 ** 4 is 16"
+  """
+  def excerpt(content, length \\ 250, add_to_end \\ "", opts \\ [])
+
+  def excerpt(content, length, add_to_end, opts) when is_binary(content) do
+    start = first_paragraphs(content, length * @excerpt_bytes_per_character)
+    text = body_to_text(start, opts[:skip_markdown])
+
+    text =
+      if start != content and String.length(text || "") <= length,
+        do: body_to_text(content, opts[:skip_markdown]),
+        else: text
+
+    sentence_truncate(text, length, add_to_end)
+  end
+
+  def excerpt(_content, _length, _add_to_end, _opts), do: nil
+
+  defp body_to_text(content, true), do: text_only(content)
+  defp body_to_text(content, _), do: content |> maybe_markdown_to_html() |> text_only()
+
+  # up to the first blank line after `min_bytes`, since markdown such as `**bold**` or a link can't continue past one, or else all of it
+  defp first_paragraphs(content, min_bytes) do
+    with true <- byte_size(content) > min_bytes,
+         {position, _} <-
+           :binary.match(content, ["\n\n", "\r\n\r\n"],
+             scope: {min_bytes, byte_size(content) - min_bytes}
+           ),
+         rest = binary_part(content, position, byte_size(content) - position),
+         false <- Regex.match?(~r/^ {0,3}\[[^\]\n]+\]:/m, rest) do
+      binary_part(content, 0, position)
+    else
+      _ -> content
+    end
+  end
+
   @map_label_keys ["name", "@value", "title", "preferredUsername", "summary", "content"]
 
   @doc """

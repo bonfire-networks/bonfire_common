@@ -187,12 +187,16 @@ defmodule Bonfire.Common.Cache do
     * `:guard` - When true, an exception raised by the function is logged and reported, and becomes `{:error, exception}`, which the cache keeps for #{div(@error_cache_ttl, 60_000)} minutes so the failing function is not run again on every call. Without it a raise reaches the caller. Use it for a function whose failure should not take the caller down (eg. a widget's query)
     * `:fallback` - The value to give in place of any `{:error, _}` the function returned, raised (with `:guard`) or had cached. Without it the caller gets the error tuple. Note that it also replaces an error the function returns by design, so use it only where the caller has no use for the error
     * `:group` - Any term naming a group of entries, which `remove_group/2` makes unreachable all at once. The entries of a removed group are not deleted: they stay in memory until their TTL or a prune and count toward the cache's size cap meanwhile, so for large values or long TTLs use a short `:expire`, or `remove/2` for keys you know (see `remove_group/2` for the details and other alternatives)
+    * `:single_flight` - When true, callers that ask for the same missing entry at the same time wait for one run of the function and share its result, instead of each running it. Use it for a slow function whose entry many people share (eg. a trending list). Cachex only: other backends ignore it. Limitations:
+        * The function runs in another process, so it can't read what the caller keeps in its process dictionary (eg. the current locale): pass what it needs as arguments. If it raises, each waiting caller gets the exception, as without this option.
+        * A caller waits for as long as the run takes, so the function needs a time limit of its own (as database queries have).
+        * With `cache: :refresh` or `cache: :reset` while a run is in progress, that run still stores its result when it ends, and the refresh gets that result too. When that matters, use `:group` and `remove_group/2`, which changes the key.
 
   ## Examples
 
       iex> Bonfire.Common.Cache.maybe_apply_cached({String, :upcase}, ["hello"])
       "HELLO"
-      
+
       iex> # Second call uses cached result
       iex> Bonfire.Common.Cache.maybe_apply_cached({String, :upcase}, ["hello"])
       "HELLO"
@@ -471,8 +475,46 @@ defmodule Bonfire.Common.Cache do
       maybe_apply_or_fun(module, fun, args, opts)
   end
 
-  # writes synchronously: an async write still in flight when the caller then resets or refreshes the key would land afterwards and put the stale value back
   defp apply_and_put(module, fun, args, opts, backend, key, inner_opts, expire) do
+    if opts[:single_flight] && backend == Cachex do
+      apply_and_put_once(module, fun, args, opts, backend, key, inner_opts, expire)
+    else
+      do_apply_and_put(module, fun, args, opts, backend, key, inner_opts, expire)
+    end
+  end
+
+  # Cachex runs the function in a process of its own and gives its result to every caller waiting for the key
+  defp apply_and_put_once(module, fun, args, opts, backend, key, inner_opts, expire) do
+    run = fn ->
+      try do
+        case maybe_apply_or_fun(module, fun, args, opts) do
+          # Cachex doesn't store an `{:error, _}` unless told to
+          {:error, _} = ret -> {:commit, ret, expire: @error_cache_ttl}
+          ret -> {:commit, ret, expire: expire}
+        end
+      catch
+        # not stored, and handed over so each caller raises the original, where Cachex would only give them its message
+        kind, reason -> {:ignore, {:raised, kind, reason, __STACKTRACE__}}
+      end
+    end
+
+    case CacheBackend.fetch(backend, key, run, inner_opts) do
+      # `:commit` for the caller that started the run, `:ok` for those who waited for it
+      {status, ret} when status in [:commit, :ok] ->
+        ret
+
+      {:ignore, {:raised, kind, reason, stacktrace}} ->
+        :erlang.raise(kind, reason, stacktrace)
+
+      # eg. the process running the function was killed
+      {:error, e} ->
+        error(e, "Could not share one run of the function, so running it for this caller")
+        do_apply_and_put(module, fun, args, opts, backend, key, inner_opts, expire)
+    end
+  end
+
+  # writes synchronously: an async write still in flight when the caller then resets or refreshes the key would land afterwards and put the stale value back
+  defp do_apply_and_put(module, fun, args, opts, backend, key, inner_opts, expire) do
     inner_opts = Keyword.put(inner_opts, :async, false)
 
     with {:error, _e} = ret <- maybe_apply_or_fun(module, fun, args, opts) do

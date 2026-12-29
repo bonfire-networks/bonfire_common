@@ -27,7 +27,8 @@ defmodule Bonfire.Common.Cache.Backend do
     :on_error,
     :check_env,
     :return,
-    :root_path
+    :root_path,
+    :single_flight
   ]
 
   defp nebulex_opts(opts), do: Keyword.drop(opts, @bonfire_opts)
@@ -122,6 +123,10 @@ defmodule Bonfire.Common.Cache.Backend do
   def has_key?(Cachex, key, opts), do: Cachex.exists?(opts[:cache_store] || @default_store, key)
   def has_key?(SimpleDiskCache, key, opts), do: SimpleDiskCache.has_key?(key, opts)
   def has_key?(mod, key, opts), do: mod.has_key?(key, nebulex_opts(opts))
+
+  @doc "Get a value by key, or run `fun` to load it. Callers that ask for the same missing key at the same time share one run, which happens in a process of its own (see `Cachex.fetch/4` for what `fun` can return). Cachex only."
+  def fetch(Cachex, key, fun, opts) when is_function(fun, 0),
+    do: Cachex.fetch(opts[:cache_store] || @default_store, key, fun)
 
   @doc "Execute a function atomically within the cache. Uses `Cachex.execute!` or `Nebulex.transaction/2`."
   def execute_transaction(Cachex, _key, fun, opts),

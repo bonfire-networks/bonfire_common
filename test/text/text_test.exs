@@ -1,6 +1,64 @@
 defmodule Bonfire.Common.Text.Test do
   use Bonfire.Common.DataCase, async: false
 
+  describe "excerpt/4 gives the same text as converting the whole body and then cutting it" do
+    alias Bonfire.Common.Text
+
+    @paragraph "Some **bold** words, a [link](https://example.com/a/rather/long/address), and é or 🔥 too.\n\n"
+
+    for {name, body} <- [
+          {"a short body", "Just *this*."},
+          {"many paragraphs", String.duplicate(@paragraph, 50)},
+          {"Windows line endings",
+           String.replace(String.duplicate(@paragraph, 50), "\n", "\r\n")},
+          {"one long paragraph", String.duplicate("on and **on** and ", 500)},
+          {"headings, a list and a table",
+           String.duplicate("## Title\n\n- one\n- two\n\n| a | b |\n|---|---|\n| c | d |\n\n", 60)},
+          {"a code block with blank lines, still open where it stops",
+           "Intro\n\n```elixir\n" <> String.duplicate("x = 1 < 2\n\n", 300) <> "```\n\nThe end"},
+          {"a start with little text",
+           String.duplicate("![](https://example.com/#{String.duplicate("a", 80)}.png)\n\n", 30) <>
+             String.duplicate(@paragraph, 10)},
+          {"link addresses defined at the end",
+           String.duplicate("See [the notes][1] for more.\n\n", 100) <>
+             "[1]: https://example.com/notes"},
+          {"HTML", String.duplicate("<p>Some <b>bold</b> words &amp; more</p>", 100)},
+          {"HTML with blank lines",
+           "<div>" <> String.duplicate("<p>Some <b>bold</b> words</p>\n\n", 100) <> "</div>"}
+        ] do
+      test "for #{name}" do
+        body = unquote(body)
+
+        whole =
+          body
+          |> Text.maybe_markdown_to_html()
+          |> Text.text_only()
+          |> Text.sentence_truncate(280, "…")
+
+        assert is_binary(whole) and whole != ""
+        assert Text.excerpt(body, 280, "…") == whole
+      end
+    end
+
+    test "for HTML that is known to be, with skip_markdown" do
+      body = String.duplicate("<p>Some <b>bold</b> words &amp; more</p>", 100)
+
+      assert Text.excerpt(body, 280, "…", skip_markdown: true) == Text.excerpt(body, 280, "…")
+    end
+
+    test "HTML that doesn't start with a tag keeps its asterisks with skip_markdown" do
+      body = "Use **kwargs** <em>here</em>"
+
+      assert Text.excerpt(body, 280, "…", skip_markdown: true) == "Use **kwargs** here"
+      # control: without it, that is taken for markdown
+      assert Text.excerpt(body, 280, "…") == "Use kwargs here"
+    end
+
+    test "nothing gives nothing" do
+      assert Text.excerpt(nil) == nil
+    end
+  end
+
   @tag :skip
   test "markdown rendering is cached properly with custom cache key" do
     content = "# Test custom markdown **with formatting**"
