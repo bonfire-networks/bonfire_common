@@ -367,7 +367,7 @@ defmodule Bonfire.Common.Localise.LocaleFallbackPageBenchmarkTest do
         bindings =
           ~r/%\{(\w+)\}/
           |> Regex.scan(text(message.msgid) <> (plural || ""), capture: :all_but_first)
-          |> Map.new(fn [name] -> {String.to_atom(name), "x"} end)
+          |> Map.new(fn [name] -> {String.to_existing_atom(name), "x"} end)
 
         entry = {
           domain,

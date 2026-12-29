@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
     deps_opts =
       for {switch, key} <- [only: :env, target: :target],
           value = opts[switch],
-          do: {key, :"#{value}"}
+          do: {key, Bonfire.Common.Types.naughty_to_atom!(value)}
 
     excluded = Keyword.get_values(opts, :exclude)
 
@@ -89,7 +89,11 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
 
   # a beam directory is `<build>/lib/<app>/ebin`
   defp beam_dir_app(beam_dir),
-    do: beam_dir |> Path.dirname() |> Path.basename() |> String.to_atom()
+    do:
+      beam_dir
+      |> Path.dirname()
+      |> Path.basename()
+      |> Bonfire.Common.Types.naughty_to_atom!()
 
   defp deps(args \\ [[]]) do
     func = loaded_deps_func_name()
@@ -118,7 +122,9 @@ defmodule Mix.Tasks.Bonfire.FullDocs do
     do: dep_paths(dep, "README.md") |> List.first() |> readme_path(dep)
 
   defp readme_path(path, dep) when not is_nil(path),
-    do: [{String.to_atom(path), [filename: "extension-#{dep_name(dep)}"]}]
+    do: [
+      {Bonfire.Common.Types.naughty_to_atom!(path), [filename: "extension-#{dep_name(dep)}"]}
+    ]
 
   defp readme_path(_, _), do: []
 

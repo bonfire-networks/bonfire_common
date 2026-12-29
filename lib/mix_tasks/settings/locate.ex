@@ -52,7 +52,9 @@ defmodule Mix.Tasks.Bonfire.Settings.Locate do
   def run(_), do: Mix.raise("Usage: mix bonfire.settings.locate \"[:ui, :theme, :accent]\"")
 
   # only literals (atoms, strings, lists, aliases), never code
-  defp safe_eval({:__aliases__, _, parts}), do: Module.concat(parts)
+  defp safe_eval({:__aliases__, _, parts}),
+    do: Bonfire.Common.Types.naughty_to_atom!(Enum.join([Elixir | parts], "."))
+
   defp safe_eval(list) when is_list(list), do: Enum.map(list, &safe_eval/1)
   defp safe_eval(atom) when is_atom(atom), do: atom
   defp safe_eval(text) when is_binary(text), do: text

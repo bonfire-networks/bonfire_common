@@ -13,6 +13,8 @@ defmodule Bonfire.Common.ErrorsLogTest do
 
   # a budget of our own rather than the environment's (CI runs with `TEST_LOG_TRUNCATE=340`), since the case needs a message longer than the old 200-character floor that still fits in half the budget
   @budget 2000
+  # made while compiling, as atoms shouldn't be created at runtime
+  @frame_names for n <- 1..60, do: {Bonfire.Common.Types.naughty_to_atom!("frame_#{n}"), n}
 
   setup do
     truncate = Application.get_env(:logger, :truncate)
@@ -31,10 +33,9 @@ defmodule Bonfire.Common.ErrorsLogTest do
     message = String.duplicate("word ", 120) <> "the end of the message"
 
     trace =
-      for n <- 1..60,
+      for {name, n} <- @frame_names,
           do:
-            {Bonfire.Common.ErrorsLogTest.Deep, :"frame_#{n}", 1,
-             [file: ~c"lib/deep.ex", line: n]}
+            {Bonfire.Common.ErrorsLogTest.Deep, name, 1, [file: ~c"lib/deep.ex", line: n]}
 
     assert Untangle.log_truncate_limit() == @budget
 

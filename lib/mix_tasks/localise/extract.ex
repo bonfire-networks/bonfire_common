@@ -178,7 +178,7 @@ defmodule Mix.Tasks.Bonfire.Localise.Extract do
   # into the domain `localise_dynamic/3` translates them in when the registry is read: the declaring module's extension
   defp extract_declarations(dep_names) do
     # the registry finds modules through the loaded applications
-    Enum.each(dep_names, &Application.load(String.to_atom(&1)))
+    Enum.each(dep_names, &Application.load(Bonfire.Common.Types.naughty_to_atom!(&1)))
     Application.load(Mix.Project.config()[:app])
 
     strings =

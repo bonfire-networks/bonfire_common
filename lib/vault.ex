@@ -40,7 +40,8 @@ defmodule Bonfire.Common.Vault do
     |> Enum.uniq()
     |> Enum.with_index()
     |> Enum.map(fn {key, index} ->
-      {if(index == 0, do: :default, else: :"old_#{index}"), cipher(key)}
+      # the old ones can share a label: Cloak finds the one to read with by its tag
+      {if(index == 0, do: :default, else: :old), cipher(key)}
     end)
   end
 

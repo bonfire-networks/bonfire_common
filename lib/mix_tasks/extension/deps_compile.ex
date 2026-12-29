@@ -240,7 +240,7 @@ defmodule Mix.Tasks.Bonfire.Extension.Compile do
 
   defp to_app_names(given) do
     Enum.map(given, fn app ->
-      if is_binary(app), do: String.to_atom(app), else: app
+      Bonfire.Common.Types.naughty_to_atom!(app)
     end)
   end
 

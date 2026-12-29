@@ -14,7 +14,7 @@ defmodule Bonfire.Common.HTTP.CappedFinchTest do
   @max_sent_before_close 24 * 1024 * 1024
 
   setup do
-    finch = :"capped_finch_test_#{System.unique_integer([:positive])}"
+    finch = __MODULE__.Finch
     start_supervised!({Finch, name: finch})
 
     client = Tesla.client([], {CappedFinch, name: finch, max_body_bytes: @cap})
@@ -102,7 +102,7 @@ defmodule Bonfire.Common.HTTP.CappedFinchTest do
     alias Bonfire.Common.HTTP.Error
 
     setup %{client: _} do
-      finch = :"capped_finch_stream_test_#{System.unique_integer([:positive])}"
+      finch = __MODULE__.StreamFinch
       start_supervised!({Finch, name: finch}, id: :stream_finch)
       {:ok, finch: finch}
     end

@@ -102,7 +102,7 @@ defmodule Bonfire.Common.Needles.Tables do
   end
 
   @doc """
-  Retrieves fields of a table given a schema or table name.
+  Retrieves fields of a table given a schema or table name, leaving out any column whose name is not used anywhere in the code (it has no atom, and we don't create any at runtime).
 
   ## Examples
 
@@ -124,10 +124,9 @@ defmodule Bonfire.Common.Needles.Tables do
              )
            )
            |> debug() do
-      for row <- rows do
-        # naughty but limited to existing DB fields
-        String.to_atom(row[:column_name])
-      end
+      rows
+      |> Enum.map(&Bonfire.Common.Types.maybe_to_atom(&1[:column_name]))
+      |> Enum.filter(&is_atom/1)
     end
   end
 

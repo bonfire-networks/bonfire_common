@@ -1556,15 +1556,24 @@ defmodule Bonfire.Common.Enums do
     )
   end
 
-  @doc false
-  def naughty_to_atoms!(data, _opts \\ []) do
-    debug(
-      data,
-      "WARNING: only do this with enums whose keys are defined in the code (not user generated or coming from an HTTP request or socket, etc) !"
-    )
+  @doc """
+  Turns the keys of a map or list (recursively) into atoms, creating those that don't exist yet, with an error in the logs for each one created at runtime.
 
-    input_to_atoms(data, false, false, false, true, false, false)
-  end
+  Only do this with data whose keys are defined in the code (see `Bonfire.Common.Types.naughty_to_atom!/1`, which is also what to use for a single string). For anything user generated or coming from an HTTP request or socket, see `input_to_atoms/2`.
+
+      iex> naughty_to_atoms!(%{"some_atom" => %{"another" => "text"}})
+      %{some_atom: %{another: "text"}}
+  """
+  def naughty_to_atoms!(data, _opts \\ []) when is_map(data) or is_list(data),
+    do: input_to_atoms(data, false, false, false, true, false, false)
+
+  # only `naughty_to_atoms!/2` passes `force`
+  defp key_to_atom(k, true = force, _to_snake) when is_binary(k),
+    # calls of `naughty_to_atoms!/2` are what gets reported
+    # credo:disable-for-next-line Jump.CredoChecks.ForbiddenFunction
+    do: Types.maybe_to_module(k, force) || Types.naughty_to_atom!(k)
+
+  defp key_to_atom(k, force, to_snake), do: Types.maybe_to_atom_or_module(k, force, to_snake)
 
   defp input_to_atoms(
          enum,
@@ -1600,7 +1609,7 @@ defmodule Bonfire.Common.Enums do
       |> Map.drop(["_csrf_token", "_persistent_id", "__struct__"])
       |> Map.new(fn {k, v} ->
         {
-          Types.maybe_to_atom_or_module(k, force, to_snake),
+          key_to_atom(k, force, to_snake),
           if(also_discard_unknown_nested_keys,
             do:
               input_to_atoms(
@@ -1641,7 +1650,7 @@ defmodule Bonfire.Common.Enums do
     |> Map.drop(["_csrf_token", "__struct__"])
     |> Map.new(fn {k, v} ->
       {
-        Types.maybe_to_atom_or_module(k, force, to_snake) || k,
+        key_to_atom(k, force, to_snake) || k,
         input_to_atoms(
           v,
           false,

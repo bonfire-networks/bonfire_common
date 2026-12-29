@@ -333,7 +333,7 @@ defmodule Bonfire.Common.SettingsDeclarationsTest do
       Settings.declare_and_get([type: :string], [:declared_probe, :twice], nil)
       # a type the compiler can't see is checked when the registry is built
       Settings.declare_and_get(
-        [type: String.to_atom("wat")],
+        [type: Function.identity(:wat)],
         [:declared_probe, :unknown_type],
         nil
       )

@@ -20,7 +20,7 @@ defmodule Bonfire.Common.Telemetry.StorageTest do
   # a named instance of its own: the app already runs a globally-named Storage outside prod, and
   # options are passed directly rather than via app config so these stay independent of it
   defp start_storage(metrics, opts) do
-    name = :"storage_#{System.unique_integer([:positive])}"
+    name = __MODULE__.Storage
     start_supervised!({Storage, {metrics, Keyword.put(opts, :name, name)}}, id: name)
     name
   end

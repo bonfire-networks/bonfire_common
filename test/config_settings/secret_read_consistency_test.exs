@@ -18,8 +18,10 @@ defmodule Bonfire.Common.SecretReadConsistencyTest do
     end
     """)
   after
-    :code.purge(Module.concat([name]))
-    :code.delete(Module.concat([name]))
+    # exists, as the code above was parsed
+    module = String.to_existing_atom("Elixir." <> name)
+    :code.purge(module)
+    :code.delete(module)
   end
 
   describe "within one module" do

@@ -110,6 +110,12 @@ defmodule Bonfire.Common.Testing do
       System.get_env("PHX_SERVER") in ["yes", "true", "1"] and
         :browser not in List.wrap(ExUnit.configuration()[:exclude])
 
+    # the tests that use Playwright don't need Wallaby or its chromedriver
+    if browser_run? do
+      if endpoint = Bonfire.Common.Extend.maybe_module(Bonfire.Web.Endpoint),
+        do: Application.put_env(:phoenix_test, :base_url, endpoint.url())
+    end
+
     wallaby_started? =
       if browser_run? do
         try do
@@ -133,9 +139,13 @@ defmodule Bonfire.Common.Testing do
         false
       end
 
-    # browser tests can only run where Wallaby did start, so they're left out rather than each failing on a session it can't open
+    # Wallaby's tests can only run where it did start, so they're left out rather than each failing on a session it can't open
     if not wallaby_started?,
       do: ExUnit.configure(exclude: [:browser | ExUnit.configuration()[:exclude] || []])
+
+    # an included tag wins over an excluded one, so this keeps the Playwright tests when Wallaby didn't start
+    if browser_run? and not wallaby_started?,
+      do: ExUnit.configure(include: [:playwright | ExUnit.configuration()[:include] || []])
 
     IO.puts("""
 

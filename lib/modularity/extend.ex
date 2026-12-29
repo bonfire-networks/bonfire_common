@@ -10,6 +10,7 @@ defmodule Bonfire.Common.Extend do
   alias Bonfire.Common.Settings
   alias Bonfire.Common.Cache
   alias Bonfire.Common.Text
+  alias Bonfire.Common.Types
 
   @loaded_apps_names_key {__MODULE__, :loaded_app_names}
   @loaded_apps_key {__MODULE__, :loaded_apps}
@@ -33,16 +34,7 @@ defmodule Bonfire.Common.Extend do
 
     signatures =
       Enum.map(functions, fn {name, arity} ->
-        args =
-          if arity == 0 do
-            []
-          else
-            Enum.map(1..arity, fn i ->
-              {String.to_atom(<<?x, ?A + i - 1>>), [], nil}
-            end)
-          end
-
-        {name, [], args}
+        {name, [], Macro.generate_arguments(arity, __MODULE__)}
       end)
 
     zipped = Enum.zip([signatures, functions])
@@ -762,6 +754,40 @@ defmodule Bonfire.Common.Extend do
   """
   def maybe_module_loaded(module) do
     if module_available?(module), do: module
+  end
+
+  @doc """
+  Whether the current process is compiling modules, eg. in a module's body or a macro.
+
+  Also true for `.exs` files loaded as scripts, such as tests, for which `Code.can_await_module_compilation?/0` is false: that relies on a key that Elixir's compiler sets, which isn't a public API.
+
+  ## Examples
+
+      iex> compiling?()
+      false
+  """
+  def compiling?,
+    do: Code.can_await_module_compilation?() or Process.get(:elixir_compiler_info) != nil
+
+  @doc """
+  Whether the current process is running the code of a Mix task.
+
+  Not true for the app or the tests under `mix phx.server` or `mix test`, as they run in other processes.
+
+  Limitations: the VM only keeps the last few calls (8 by default), so a task further up than that isn't seen, nor is one that called this from a process it started.
+
+  ## Examples
+
+      iex> called_by_mix_task?()
+      false
+  """
+  def called_by_mix_task? do
+    {:current_stacktrace, calls} = Process.info(self(), :current_stacktrace)
+
+    # `Mix.Task` runs the task, and is still among the calls when the task's own function isn't: one that ends with a call to another module (such as a `for`) is replaced by it
+    Enum.any?(calls, fn {module, _function, _arity, _location} ->
+      module == Mix.Task or String.starts_with?(Atom.to_string(module), "Elixir.Mix.Tasks.")
+    end)
   end
 
   @doc """
@@ -1589,13 +1615,13 @@ defmodule Bonfire.Common.Extend do
   end
 
   def simplify_ast(%{module: module, meta: _meta}) do
-    # Convert module string to atom, removing all metadata
-    String.to_atom(module)
+    # Convert module string to atom (if there is one), removing all metadata
+    Types.maybe_to_atom(module)
   end
 
   def simplify_ast(%{module: module}) do
-    # Convert simple module string to atom
-    String.to_atom(module)
+    # Convert simple module string to atom (if there is one)
+    Types.maybe_to_atom(module)
   end
 
   def simplify_ast(value) when is_map(value) do

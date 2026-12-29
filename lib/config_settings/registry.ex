@@ -1619,9 +1619,11 @@ defmodule Bonfire.Common.ConfigSettingsRegistry do
   defp use_alias(env, parts) do
     case Macro.Env.expand_alias(env, [], parts, trace: false) do
       :error ->
-        maybe_without_alias = Module.concat([Elixir] ++ parts)
+        # a module that exists has an atom, from the list of modules of its loaded application
+        maybe_without_alias =
+          Bonfire.Common.Types.maybe_to_atom!(Enum.join([Elixir | parts], "."))
 
-        if Code.ensure_loaded?(maybe_without_alias) do
+        if maybe_without_alias && Code.ensure_loaded?(maybe_without_alias) do
           maybe_without_alias
         else
           :error

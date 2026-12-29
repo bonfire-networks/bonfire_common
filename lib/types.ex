@@ -563,6 +563,28 @@ defmodule Bonfire.Common.Types do
   def maybe_to_atom!(_), do: nil
 
   @doc """
+  Turns a string into an atom, creating it if it doesn't exist yet: silently while compiling (eg. in a macro), or in a Mix task. Otherwise it is an `Untangle.err/2`, which raises in tests and is logged as an error in prod.
+
+  The only place that creates atoms, in tests too. Atoms are never freed, so avoid this at runtime, and never use it with anything user generated or coming from an HTTP request or socket: see `maybe_to_atom/1` instead. `just lint-bugs` reports calls outside of tests and Mix tasks. For the keys of a map or list, see `Bonfire.Common.Enums.naughty_to_atoms!/2`.
+
+  ## Examples
+      iex> naughty_to_atom!("atom_name")
+      :atom_name
+  """
+  def naughty_to_atom!(atom) when is_atom(atom), do: atom
+
+  def naughty_to_atom!(name) when is_binary(name) do
+    String.to_existing_atom(name)
+  rescue
+    ArgumentError ->
+      if not (compiling?() or called_by_mix_task?()),
+        do: err(name, "Creating an atom at runtime, which is never freed: avoid this")
+
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      String.to_atom(name)
+  end
+
+  @doc """
   Takes a string and returns the corresponding Elixir module if it exists and is not disabled in the app.
 
   ## Examples
@@ -609,27 +631,26 @@ defmodule Bonfire.Common.Types do
       iex> maybe_to_atom_or_module(:some_atom, false, true)
       :some_atom
 
-      iex> maybe_to_atom_or_module(:some_atom, false, true)
-      :some_atom
+      iex> maybe_to_atom_or_module("def_non_existing_atom", false)
+      nil
+
+  Never creates an atom: `true` as second argument only leaves out modules that are disabled. When a new atom is really needed, see `naughty_to_atom!/1`.
+
+      iex> maybe_to_atom_or_module("def_non_existing_atom", true)
+      "def_non_existing_atom"
   """
   def maybe_to_atom_or_module(k, force? \\ nil, to_snake_atom? \\ false)
 
   def maybe_to_atom_or_module(k, _force, _to_snake) when is_atom(k),
     do: k
 
-  def maybe_to_atom_or_module(k, true = force, true = _to_snake),
-    do: maybe_to_module(k, force) || Text.maybe_to_snake(k) |> String.to_atom()
-
-  def maybe_to_atom_or_module(k, _false = force, true = _to_snake),
+  def maybe_to_atom_or_module(k, force, true = _to_snake),
     do: maybe_to_module(k, force) || maybe_to_snake_atom(k)
-
-  def maybe_to_atom_or_module(k, true = force, _false = _to_snake) when is_binary(k),
-    do: maybe_to_module(k, force) || String.to_atom(k)
 
   def maybe_to_atom_or_module(k, false = force, _false_ = _to_snake),
     do: maybe_to_module(k, force) || maybe_to_atom!(k)
 
-  def maybe_to_atom_or_module(k, _nil = force, _false_ = _to_snake),
+  def maybe_to_atom_or_module(k, force, _false_ = _to_snake),
     do: maybe_to_module(k, force) || maybe_to_atom(k)
 
   @doc """

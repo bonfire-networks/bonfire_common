@@ -9,7 +9,10 @@ defmodule Mix.Tasks.Import2alias do
 
     case args do
       [module, alias] ->
-        run(Module.concat([module]), Module.concat([alias]))
+        run(
+          Bonfire.Common.Types.naughty_to_atom!("Elixir." <> module),
+          Bonfire.Common.Types.naughty_to_atom!("Elixir." <> alias)
+        )
 
       _ ->
         Mix.raise("Usage: elixir -r lib_import2alias.ex -S mix import2alias MODULE ALIAS")

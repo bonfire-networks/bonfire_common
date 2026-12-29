@@ -66,7 +66,7 @@ defmodule Bonfire.Common.Localise.ExtractTest do
   end
 
   test "a declare_and_get inside a function gives its l() texts, at its own line" do
-    module = Module.concat(__MODULE__, "Declaring#{System.unique_integer([:positive])}")
+    module = __MODULE__.Declaring
 
     Code.compile_string("""
     defmodule #{inspect(module)} do
