@@ -105,6 +105,27 @@ defmodule Bonfire.Common.Crypto do
     end
   end
 
+  @doc """
+  Signs a value with the instance's secret, for an address on a public route that should only answer for what the app itself linked to. Deterministic, so the same address stays cacheable across page renders.
+
+  `purpose` names what the signature is for, so that one made for one route is refused by another. `bytes` shortens it (32 when not set).
+  """
+  def sign(purpose, value, opts \\ []) when is_binary(purpose) and is_binary(value) do
+    :crypto.mac(:hmac, :sha256, secret_key_base(), "#{purpose}:#{value}")
+    |> binary_part(0, opts[:bytes] || 32)
+    |> Base.url_encode64(padding: false)
+  end
+
+  @doc "Whether `sig` is what `sign/3` gives for the same purpose, value and options."
+  def valid_signature?(purpose, value, sig, opts \\ [])
+
+  def valid_signature?(purpose, value, sig, opts) when is_binary(value) and is_binary(sig),
+    do: Plug.Crypto.secure_compare(sign(purpose, value, opts), sig)
+
+  def valid_signature?(_purpose, _value, _sig, _opts), do: false
+
+  defp secret_key_base, do: Config.endpoint_module().config(:secret_key_base)
+
   defp algo do
     crypt_conf(:algo, @default_algo)
   end
